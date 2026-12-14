@@ -126,6 +126,11 @@ function App() {
     { id: 'demo-3', title: 'Resolved ticket', message: 'A streetlight fault was marked as resolved.', created_at: new Date(Date.now() - 7200000).toISOString(), read_at: new Date().toISOString(), user_id: null },
   ]);
   const [session, setSession] = useState<{ user: { id: string; email?: string; user_metadata?: Record<string, string> } } | null>(null);
+  const [passwordRecovery, setPasswordRecovery] = useState(() => {
+    const hash = new URLSearchParams(window.location.hash.slice(1));
+    const query = new URLSearchParams(window.location.search);
+    return hash.get('type') === 'recovery' || query.get('type') === 'recovery';
+  });
   const [userRole, setUserRole] = useState('administrator');
   const [loading, setLoading] = useState(isSupabaseConfigured);
   const [loadError, setLoadError] = useState('');
@@ -143,7 +148,8 @@ function App() {
       setProfileStatus(data.session ? 'loading' : 'ready');
       setLoading(false);
     });
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, currentSession) => {
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, currentSession) => {
+      if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
       setSession(currentSession as typeof session);
       setProfileStatus(currentSession ? 'loading' : 'ready');
     });
@@ -321,6 +327,24 @@ function App() {
     if (data?.warning) notify(data.warning);
     return null;
   };
+
+  const completePasswordReset = async (password: string): Promise<string | null> => {
+    if (!supabase) return 'Connect Supabase to reset your password.';
+    const { error } = await supabase.auth.updateUser({ password });
+    if (error) return `Unable to update password: ${error.message}`;
+    setPasswordRecovery(false);
+    return null;
+  };
+
+  if (passwordRecovery) {
+    return <PasswordRecoveryScreen
+      onComplete={completePasswordReset}
+      onCancel={() => {
+        setPasswordRecovery(false);
+        void supabase?.auth.signOut();
+      }}
+    />;
+  }
 
   if (isSupabaseConfigured && session && profileStatus === 'loading') {
     return <div className="auth-page auth-gate"><div className="auth-form-side"><RefreshCw size={24} className="spin" /><p>Checking your account…</p></div></div>;
@@ -1052,9 +1076,53 @@ function ProfileCompletionScreen({ profile, onComplete, onSignOut }: { profile: 
   </div>;
 }
 
+function PasswordRecoveryScreen({ onComplete, onCancel }: { onComplete: (password: string) => Promise<string | null>; onCancel: () => void }) {
+  const [password, setPassword] = useState('');
+  const [passwordConfirmation, setPasswordConfirmation] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (password !== passwordConfirmation) {
+      setError('The passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const result = await onComplete(password);
+      if (result) setError(result);
+    } catch (resetError) {
+      setError(`Unable to update password: ${resetError instanceof Error ? resetError.message : 'Please try again.'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <div className="auth-page">
+    <div className="auth-art"><div className="auth-art-grid" /><div className="brand auth-brand"><div className="brand-mark"><Zap size={20} fill="currentColor" /></div><span>ECG Fault Desk</span></div><div className="auth-message"><div className="eyebrow"><span className="live-dot" /> ELECTRICITY COMPANY OF GHANA</div><h1>Secure your<br />workspace access.</h1><p>Choose a new password to finish resetting your ECG Fault Desk account.</p></div><div className="auth-art-footer"><ShieldCheck size={15} /> Secure operations workspace</div></div>
+    <div className="auth-form-side">
+      <form className="auth-form" onSubmit={submit}>
+        <div className="auth-icon"><LockKeyhole size={21} /></div>
+        <div className="eyebrow">PASSWORD RESET</div>
+        <h2>Choose a new password</h2>
+        <p>Use at least 10 characters and enter it twice to confirm.</p>
+        {error && <div className="auth-error" role="alert"><AlertTriangle size={15} />{error}</div>}
+        <label>New password<input type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={10} /></label>
+        <label>Confirm new password<input type="password" autoComplete="new-password" value={passwordConfirmation} onChange={(event) => setPasswordConfirmation(event.target.value)} required minLength={10} /></label>
+        <button type="submit" className="button button-primary auth-submit" disabled={busy}>{busy ? 'Updating…' : 'Update password'}</button>
+      </form>
+      <div className="auth-help"><button type="button" onClick={onCancel}>Cancel and return to sign in</button></div>
+    </div>
+  </div>;
+}
+
 function AuthScreen({ error, onSignedIn }: { error: string; onSignedIn: (session: { user: { id: string; email?: string; user_metadata?: Record<string, string> } }) => void }) {
   const [requestAccess, setRequestAccess] = useState(false);
   const [accessSubmitted, setAccessSubmitted] = useState(false);
+  const [passwordResetMode, setPasswordResetMode] = useState(false);
+  const [resetEmailSent, setResetEmailSent] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
@@ -1090,6 +1158,32 @@ function AuthScreen({ error, onSignedIn }: { error: string; onSignedIn: (session
     }
     setBusy(false);
   };
+  const requestPasswordReset = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!supabase) {
+      setMessage('Connect Supabase to reset your password.');
+      return;
+    }
+    const resetEmail = email.trim();
+    if (!resetEmail) {
+      setMessage('Enter your work email to request a password reset.');
+      return;
+    }
+    setBusy(true);
+    setMessage('');
+    setResetEmailSent(false);
+    try {
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(resetEmail, {
+        redirectTo: window.location.origin,
+      });
+      if (resetError) setMessage(`Unable to send password reset email: ${resetError.message}`);
+      else setResetEmailSent(true);
+    } catch (resetError) {
+      setMessage(`Unable to send password reset email: ${resetError instanceof Error ? resetError.message : 'Please try again.'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
   const signInWithMicrosoft = async () => {
     if (!supabase) {
       setMessage('Connect Supabase and configure the Microsoft Azure provider to use Microsoft sign-in.');
@@ -1115,13 +1209,17 @@ function AuthScreen({ error, onSignedIn }: { error: string; onSignedIn: (session
           <h2>Thanks, {fullName.trim()}.</h2>
           <p>Your staff access request for {districtName} has been sent for administrator review. We’ll contact you at {email}.</p>
           <button className="button button-primary auth-submit" onClick={() => { setAccessSubmitted(false); setRequestAccess(false); setMessage(''); }}>Back to sign in</button>
-        </div> : <form className={`auth-form ${requestAccess ? 'access-request-form' : ''}`} onSubmit={authenticate}>
+        </div> : <form className={`auth-form ${requestAccess ? 'access-request-form' : ''}`} onSubmit={passwordResetMode ? requestPasswordReset : authenticate}>
           <div className="auth-icon"><LockKeyhole size={21} /></div>
-          <div className="eyebrow">{requestAccess ? 'STAFF ACCESS REQUEST' : 'WELCOME BACK'}</div>
-          <h2>{requestAccess ? 'Request staff access' : 'Sign in to your workspace'}</h2>
-          <p>{requestAccess ? 'Submit your staff details for administrator review.' : 'Enter the username and password provided by your administrator.'}</p>
+          <div className="eyebrow">{passwordResetMode ? 'PASSWORD RESET' : requestAccess ? 'STAFF ACCESS REQUEST' : 'WELCOME BACK'}</div>
+          <h2>{passwordResetMode ? 'Reset your password' : requestAccess ? 'Request staff access' : 'Sign in to your workspace'}</h2>
+          <p>{passwordResetMode ? 'Enter your work email and we’ll send a secure reset link.' : requestAccess ? 'Submit your staff details for administrator review.' : 'Enter the username and password provided by your administrator.'}</p>
           {message && <div className="auth-error"><AlertTriangle size={15} />{message}</div>}
-          {requestAccess ? <>
+          {passwordResetMode ? <>
+            <label>Work email<input autoComplete="email" type="email" placeholder="you@utility.com" value={email} onChange={(event) => { setEmail(event.target.value); setResetEmailSent(false); }} required /></label>
+            {resetEmailSent && <div className="auth-success-message" role="status">If an account exists for that email, a reset link has been sent. Check your inbox and spam folder.</div>}
+            <button type="submit" className="button button-primary auth-submit" disabled={busy}>{busy ? 'Sending…' : 'Send reset link'}</button>
+          </> : requestAccess ? <>
             <label>Full name<input autoComplete="name" value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Your full name" required /></label>
             <div className="access-form-grid">
               <label>Staff ID<input value={staffId} onChange={(event) => setStaffId(event.target.value)} placeholder="Your staff ID" required /></label>
@@ -1137,13 +1235,13 @@ function AuthScreen({ error, onSignedIn }: { error: string; onSignedIn: (session
             <div className="auth-separator"><span>OR SIGN IN WITH EMAIL</span></div>
             <label>Username (work email)<input autoComplete="username" type="email" placeholder="you@utility.com" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
             <label>Password<div className="password-field"><input autoComplete="current-password" type={showPassword ? 'text' : 'password'} placeholder="Enter your password" value={password} onChange={(event) => setPassword(event.target.value)} required /><button type="button" className="icon-btn" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label>
-            <div className="auth-options"><label><input type="checkbox" defaultChecked /> Remember me</label><button type="button" onClick={() => setMessage('Ask your workspace administrator to reset your password.')}>Forgot password?</button></div>
+            <div className="auth-options"><label><input type="checkbox" defaultChecked /> Remember me</label><button type="button" onClick={() => { setPasswordResetMode(true); setRequestAccess(false); setResetEmailSent(false); setMessage(''); }}>Forgot password?</button></div>
             <button type="submit" className="button button-primary auth-submit" disabled={busy}>{busy ? 'Please wait…' : <>Sign in <ArrowUpRight size={15} /></>}</button>
             <div className="auth-separator"><span>SECURE ACCESS</span></div>
             <div className="auth-security"><ShieldCheck size={15} /> Protected by Supabase authentication and role-based access</div>
           </>}
         </form>}
-        <div className="auth-help">{requestAccess || accessSubmitted ? <>Already have access? <button onClick={() => { setRequestAccess(false); setAccessSubmitted(false); setMessage(''); }}>Sign in</button></> : <>Staff member? <button onClick={() => { setRequestAccess(true); setMessage(''); }}>Request access</button></>}</div>
+        <div className="auth-help">{passwordResetMode ? <button onClick={() => { setPasswordResetMode(false); setResetEmailSent(false); setMessage(''); }}>Back to sign in</button> : requestAccess || accessSubmitted ? <>Already have access? <button onClick={() => { setRequestAccess(false); setAccessSubmitted(false); setMessage(''); }}>Sign in</button></> : <>Staff member? <button onClick={() => { setRequestAccess(true); setMessage(''); }}>Request access</button></>}</div>
       </div>
     </div>
   );

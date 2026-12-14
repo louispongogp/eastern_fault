@@ -33,7 +33,9 @@ Responsive fault reporting and field-operations dashboard for Electricity Compan
    where email = 'michael.chen@example.utility';
    ```
 
-9. To enable Microsoft sign-in, configure the Azure provider in Supabase Authentication, add the Supabase callback URL to the Microsoft app registration, and allow your local/production app URLs in Supabase's redirect URL settings. Microsoft OAuth uses Supabase's `azure` provider.
+9. In Supabase Authentication URL Configuration, set the production site URL and allow the production redirect `https://eastern-fault.vercel.app/` plus your local Vite URLs (`http://localhost:5173/` and `http://127.0.0.1:5173/`). Password reset links and OAuth sign-in depend on these allowed redirect URLs.
+10. To enable Microsoft sign-in, configure the Azure provider in Supabase Authentication and add the Supabase callback URL to the Microsoft app registration. Microsoft OAuth uses Supabase's `azure` provider.
+11. The sign-in page sends password reset links through Supabase Auth email. Configure custom SMTP in Supabase for reliable delivery; check spam folders and Auth email logs when messages do not arrive.
 
 Staff can use **Request access** on the sign-in page to submit their staff ID, district, phone, designation, and work email. Administrators can create the account directly from the request; this links the user to the request and records the review in the audit log.
 District selections include Regional Office, Koforidua, Tafo, Asesewa, Suhum, Nkawkaw, Mpraeso, Donkorkrom, New Abirem, Kade, Akwatia, Asamakese, and Akim Oda.
