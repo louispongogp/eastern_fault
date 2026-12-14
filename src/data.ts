@@ -29,6 +29,10 @@ export interface Ticket {
   materialsUsed?: string;
   resolution?: string;
   resolvedAt?: string;
+  reporterPhone?: string;
+  reporterEmail?: string;
+  districtName?: string;
+  archivedAt?: string;
 }
 
 export const categories = [

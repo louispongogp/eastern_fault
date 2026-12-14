@@ -1,4 +1,4 @@
-# Electricity Company of Ghana Fault Desk
+# Eastern Operation FaultHub
 
 Responsive fault reporting and field-operations dashboard for Electricity Company of Ghana teams. The frontend runs with realistic demo data by default; configure Supabase to enable authentication and persistent, role-restricted records.
 
@@ -13,7 +13,7 @@ Responsive fault reporting and field-operations dashboard for Electricity Compan
 
 1. Create a Supabase project.
 2. Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. The anon key is intended for browser use; never put a service-role key in the frontend.
-3. Apply the migrations in order: `202612120001_initial_schema.sql`, then `202612120002_admin_managed_accounts.sql`. They create the relational schema, seed data, RLS policies, audit triggers, private uploads, and first-login profile fields.
+3. Apply the migrations in order: `202612120001_initial_schema.sql`, `202612120002_admin_managed_accounts.sql`, `202612140001_disable_access_request_workflow.sql`, `202612140002_add_ticket_district.sql`, then `202612140003_admin_ticket_crud.sql`. They create the relational schema, seed data, RLS policies, audit triggers, private uploads, account setup, ticket district field, and administrator ticket archive controls.
 4. In Supabase Authentication settings, disable public user sign-ups. Only workspace administrators can create accounts; staff should contact an administrator for access.
 5. Create `louispongogp@gmail.com` in Supabase Authentication, then promote that account using the Supabase SQL editor:
 
@@ -40,11 +40,11 @@ Responsive fault reporting and field-operations dashboard for Electricity Compan
 The sign-in page does not accept access requests or create accounts. Existing access-request records are retained in the database, but the app no longer displays or processes them.
 District selections include Regional Office, Koforidua, Tafo, Asesewa, Suhum, Nkawkaw, Mpraeso, Donkorkrom, New Abirem, Kade, Akwatia, Asamakese, and Akim Oda.
 
-Restart Vite after changing `.env.local`. RLS ensures customers can see their own tickets, technicians can access assigned jobs, and supervisors/administrators can manage the wider workspace. Status changes, assignment events, ticket creation, role changes, account provisioning, and access-request reviews are audited.
+Restart Vite after changing `.env.local`. RLS ensures customers can see their own active tickets, technicians can access assigned active jobs, and supervisors/administrators can manage active tickets. Administrators can edit ticket report details and archive or restore tickets; archived records remain available to administrators and retain their history. Status changes, assignment events, ticket creation, ticket archiving, role changes, account provisioning, and access-request reviews are audited.
 
 ## Included workflows
 
-- Report faults, capture GPS, attach an image/video, and track the generated ticket ID.
+- Report faults with an Eastern Region district, capture GPS, attach an image/video, and track the generated ticket ID.
 - Submit transformer-specific condition details and review nearby possible duplicates before reporting.
 - Search/filter tickets, view locations on an OpenStreetMap map, and open navigation directions.
 - Assign technicians, update ticket status and work notes/materials/resolution, and review the electrical safety checklist before starting work.

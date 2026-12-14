@@ -5,7 +5,7 @@ import {
   Clock3, Download, FileText, Filter, Gauge, Headphones, MapPin, Menu, MoreHorizontal,
   Plus, Search, Settings, ShieldCheck, Siren, SlidersHorizontal, Sparkles, Users, X, Zap,
   Map as MapIcon, Building2, BarChart3, LogOut, LockKeyhole, Eye, EyeOff, Camera, LocateFixed,
-  Paperclip, CheckCircle2, RefreshCw,
+  Paperclip, CheckCircle2, RefreshCw, Archive, ArchiveRestore, Pencil, Save,
 } from 'lucide-react';
 import {
   Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -25,6 +25,7 @@ type TicketRow = Record<string, unknown> & {
   ticket_code: string;
   description: string;
   address: string | null;
+  district_name?: string | null;
   latitude: number | null;
   longitude: number | null;
   technician_notes?: string | null;
@@ -35,10 +36,17 @@ type TicketRow = Record<string, unknown> & {
   created_at: string;
   resolved_at: string | null;
   reporter_name?: string | null;
+  reporter_phone?: string | null;
+  reporter_email?: string | null;
+  archived_at?: string | null;
   category?: { name?: string } | null;
   service_area?: { name?: string } | null;
   technician?: { full_name?: string } | null;
   transformer?: { asset_code?: string } | null;
+};
+type TicketEdit = Pick<Ticket, 'category' | 'description' | 'location' | 'area' | 'reporter'> & {
+  reporterPhone: string;
+  reporterEmail: string;
 };
 
 const navigation: { name: Page; icon: typeof Gauge }[] = [
@@ -79,16 +87,29 @@ const priorityColors: Record<string, string> = {
   Critical: '#ed5b5b', High: '#ed9b47', Medium: '#e5c34e', Low: '#41b88a',
 };
 
+function BrandContent() {
+  return (
+    <>
+      <img className="brand-logo" src="/ecg-logo.jpg" alt="" />
+      <span>Eastern Operation FaultHub</span>
+    </>
+  );
+}
+
 function mapRow(row: TicketRow): Ticket {
   return {
     id: row.ticket_code || row.id,
     category: row.category?.name || 'Other',
     description: row.description,
     location: row.address || 'Location not provided',
-    area: row.service_area?.name || 'Unassigned area',
+    area: row.district_name || row.service_area?.name || 'Unassigned area',
+    districtName: row.district_name || undefined,
     priority: row.priority,
     status: row.status,
     reporter: row.reporter_name || 'Customer',
+    reporterPhone: row.reporter_phone || '',
+    reporterEmail: row.reporter_email || '',
+    archivedAt: row.archived_at || undefined,
     technician: row.technician?.full_name || 'Unassigned',
     transformer: row.transformer?.asset_code || undefined,
     time: new Date(row.created_at).toLocaleString(),
@@ -165,13 +186,25 @@ function App() {
     setLoading(true);
     setProfileStatus('loading');
     const loadWorkspace = async () => {
-      const [profileResult, ticketsResult] = await Promise.all([
-        client.from('profiles').select('full_name,email,phone,staff_id,district_name,designation,must_complete_registration,roles(name)').eq('id', session.user.id).single(),
-        client.from('tickets')
-          .select('id,ticket_code,reporter_name,description,address,latitude,longitude,priority,status,created_at,resolved_at,technician_notes,materials_used,resolution,category:fault_categories(name),service_area:service_areas(name),technician:technicians(full_name),transformer:transformers(asset_code)')
-          .order('created_at', { ascending: false })
-          .limit(100),
-      ]);
+      const loadTicketRows = async () => {
+        const rows: TicketRow[] = [];
+        const pageSize = 500;
+        for (let offset = 0; ; offset += pageSize) {
+          const { data, error } = await client.from('tickets')
+            .select('id,ticket_code,reporter_name,description,address,district_name,latitude,longitude,priority,status,created_at,resolved_at,technician_notes,materials_used,resolution,archived_at,category:fault_categories(name),service_area:service_areas(name),technician:technicians(full_name),transformer:transformers(asset_code)')
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(offset, offset + pageSize - 1);
+          if (error) return { data: null, error };
+          const page = (data || []) as unknown as TicketRow[];
+          rows.push(...page);
+          if (page.length < pageSize) return { data: rows, error: null };
+        }
+      };
+      const profileResult = await client.from('profiles')
+        .select('full_name,email,phone,staff_id,district_name,designation,must_complete_registration,roles(name)')
+        .eq('id', session.user.id)
+        .single();
       if (!active) return;
       if (profileResult.error) {
         setProfileError(`Unable to verify your account setup: ${profileResult.error.message}`);
@@ -190,6 +223,8 @@ function App() {
         });
         setProfileStatus(profile.must_complete_registration ? 'required' : 'ready');
       }
+      const ticketsResult = await loadTicketRows();
+      if (!active) return;
       if (ticketsResult.error) setLoadError(ticketsResult.error.message);
       else if (ticketsResult.data) setTickets(ticketsResult.data.map((row) => mapRow(row as unknown as TicketRow)));
       setLoading(false);
@@ -204,10 +239,13 @@ function App() {
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
+  const activeTickets = useMemo(() => tickets.filter((ticket) => !ticket.archivedAt), [tickets]);
   const filteredTickets = useMemo(() => tickets.filter((ticket) => {
     const matchesQuery = [ticket.id, ticket.category, ticket.location, ticket.reporter, ticket.technician, ticket.area, ticket.transformer]
       .some((value) => value?.toLowerCase().includes(query.toLowerCase()));
-    return matchesQuery && (filter === 'All status' || ticket.status === filter);
+    const matchesArchive = filter === 'Archived' ? Boolean(ticket.archivedAt) : !ticket.archivedAt;
+    const matchesStatus = filter === 'All status' || filter === 'Archived' || ticket.status === filter;
+    return matchesQuery && matchesArchive && matchesStatus;
   }), [tickets, query, filter]);
 
   const notify = useCallback((message: string) => setToast(message), []);
@@ -306,6 +344,65 @@ function App() {
     setSelectedTicket(updated);
     notify(`${ticket.id} priority changed to ${priority}`);
   };
+  const editTicketDetails = async (ticket: Ticket, details: TicketEdit): Promise<boolean> => {
+    const normalized = {
+      ...details,
+      category: details.category.trim(),
+      description: details.description.trim(),
+      location: details.location.trim(),
+      area: details.area.trim(),
+      reporter: details.reporter.trim(),
+      reporterPhone: details.reporterPhone.trim(),
+      reporterEmail: details.reporterEmail.trim(),
+    };
+    if (!normalized.category || normalized.description.length < 10 || !normalized.location || !normalized.reporter) {
+      notify('Complete the required ticket fields. Description must be at least 10 characters.');
+      return false;
+    }
+    if (supabase && session) {
+      const { data: categoryRow, error: categoryError } = await supabase.from('fault_categories').select('id').eq('name', normalized.category).single();
+      if (categoryError) { notify(`Unable to find fault category: ${categoryError.message}`); return false; }
+      const { error } = await supabase.from('tickets').update({
+        category_id: categoryRow.id,
+        description: normalized.description,
+        address: normalized.location,
+        district_name: normalized.area || null,
+        reporter_name: normalized.reporter,
+        reporter_phone: normalized.reporterPhone || null,
+        reporter_email: normalized.reporterEmail || null,
+      }).eq('ticket_code', ticket.id);
+      if (error) { notify(`Unable to edit ticket: ${error.message}`); return false; }
+    }
+    const updated = {
+      ...ticket,
+      ...normalized,
+      area: normalized.area || ticket.area,
+      districtName: normalized.area || undefined,
+    };
+    setTickets((current) => current.map((item) => item.id === ticket.id ? updated : item));
+    setSelectedTicket(updated);
+    notify(`${ticket.id} updated`);
+    return true;
+  };
+  const setTicketArchived = async (ticket: Ticket, archived: boolean): Promise<boolean> => {
+    if (userRole !== 'administrator') {
+      notify('Only administrators can archive or restore tickets.');
+      return false;
+    }
+    const archivedAt = archived ? new Date().toISOString() : undefined;
+    if (supabase && session) {
+      const { error } = await supabase.from('tickets').update({
+        archived_at: archivedAt || null,
+        archived_by: archived ? session.user.id : null,
+      }).eq('ticket_code', ticket.id);
+      if (error) { notify(`Unable to ${archived ? 'archive' : 'restore'} ticket: ${error.message}`); return false; }
+    }
+    const updated = { ...ticket, archivedAt };
+    setTickets((current) => current.map((item) => item.id === ticket.id ? updated : item));
+    setSelectedTicket(updated);
+    notify(archived ? `${ticket.id} archived` : `${ticket.id} restored`);
+    return true;
+  };
 
   const completeRegistration = async (details: UserProfile & { password: string }): Promise<string | null> => {
     if (!supabase) return 'Connect Supabase to finish account registration.';
@@ -361,11 +458,11 @@ function App() {
   return (
     <div className="app-shell">
       <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`}>
-        <div className="brand"><div className="brand-mark"><Zap size={20} fill="currentColor" /></div><span>ECG Fault Desk</span><button className="mobile-close icon-btn" onClick={() => setMobileMenu(false)} aria-label="Close menu"><X size={18} /></button></div>
-        <div className="workspace-switch"><div className="utility-avatar">ECG</div><div className="workspace-copy"><strong>Electricity Company of Ghana</strong><span>Operations workspace</span></div><ChevronDown size={16} /></div>
+        <div className="brand"><BrandContent /><button className="mobile-close icon-btn" onClick={() => setMobileMenu(false)} aria-label="Close menu"><X size={18} /></button></div>
+        <div className="workspace-switch"><div className="utility-avatar"><img src="/ecg-logo.jpg" alt="" /></div><div className="workspace-copy"><strong>Electricity Company of Ghana</strong><span>Operations workspace</span></div><ChevronDown size={16} /></div>
         <nav className="side-nav">
           <div className="nav-label">WORKSPACE</div>
-          {visibleNavigation.map(({ name, icon: Icon }) => <button key={name} onClick={() => { setPage(name); setMobileMenu(false); }} className={`nav-item ${page === name ? 'active' : ''}`}><Icon size={18} /><span>{name}</span>{name === 'Tickets' && <span className="nav-count">{tickets.filter((ticket) => !['Resolved', 'Verified', 'Closed'].includes(ticket.status)).length}</span>}</button>)}
+          {visibleNavigation.map(({ name, icon: Icon }) => <button key={name} onClick={() => { setPage(name); setMobileMenu(false); }} className={`nav-item ${page === name ? 'active' : ''}`}><Icon size={18} /><span>{name}</span>          {name === 'Tickets' && <span className="nav-count">{activeTickets.filter((ticket) => !['Resolved', 'Verified', 'Closed'].includes(ticket.status)).length}</span>}</button>)}
           {visibleManagement.length > 0 && <><div className="nav-label management-label">MANAGE</div>
           {visibleManagement.map(({ name, icon: Icon }) => <button key={name} onClick={() => { setPage(name); setMobileMenu(false); }} className={`nav-item ${page === name ? 'active' : ''}`}><Icon size={18} /><span>{name}</span></button>)}</>}
         </nav>
@@ -389,18 +486,18 @@ function App() {
         {loadError && <div className="error-banner"><AlertTriangle size={16} />{loadError}<button onClick={() => setLoadError('')} aria-label="Dismiss error"><X size={14} /></button></div>}
         {loading && <div className="loading-banner"><RefreshCw size={15} className="spin" /> Connecting to Supabase…</div>}
         {!isSupabaseConfigured && <div className="demo-banner"><Sparkles size={14} /> Demo workspace <span>Connect Supabase to enable secure, persistent data.</span><button onClick={() => setPage('Settings')}>Setup <ArrowUpRight size={13} /></button></div>}
-        {page === 'Overview' && <Dashboard tickets={tickets} role={userRole} onShowTickets={() => setPage('Tickets')} onReport={() => setShowReport(true)} onSelect={setSelectedTicket} />}
-        {page === 'Tickets' && <TicketsPage tickets={filteredTickets} query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} onReport={() => setShowReport(true)} onSelect={setSelectedTicket} />}
-        {page === 'Live map' && <MapPage tickets={tickets} onSelect={setSelectedTicket} />}
+        {page === 'Overview' && <Dashboard tickets={activeTickets} role={userRole} onShowTickets={() => setPage('Tickets')} onReport={() => setShowReport(true)} onSelect={setSelectedTicket} />}
+        {page === 'Tickets' && <TicketsPage tickets={filteredTickets} query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} onReport={() => setShowReport(true)} onSelect={setSelectedTicket} role={userRole} />}
+        {page === 'Live map' && <MapPage tickets={activeTickets} onSelect={setSelectedTicket} />}
         {page === 'Technicians' && <TechniciansPage />}
         {page === 'Transformers' && <TransformersPage />}
-        {page === 'Reports' && <ReportsPage tickets={tickets} notify={notify} />}
+        {page === 'Reports' && <ReportsPage tickets={activeTickets} notify={notify} />}
         {page === 'Users' && <UsersPage role={userRole} notify={notify} />}
         {page === 'Settings' && <SettingsPage notify={notify} />}
       </main>
       <div className="mobile-bottom-nav">{visibleNavigation.slice(0, 4).map(({ name, icon: Icon }) => <button key={name} onClick={() => setPage(name)} className={page === name ? 'selected' : ''}><Icon size={18} /><span>{name === 'Overview' ? 'Home' : name === 'Live map' ? 'Map' : name}</span></button>)}<button className="mobile-report" onClick={() => setShowReport(true)}><Plus size={19} /><span>Report</span></button></div>
-      {showReport && <ReportModal tickets={tickets} onClose={() => setShowReport(false)} onCreated={(ticket) => setTickets((current) => [ticket, ...current])} notify={notify} session={session} />}
-      {selectedTicket && <TicketDrawer ticket={selectedTicket} role={userRole} notify={notify} onClose={() => setSelectedTicket(null)} onUpdate={updateTicket} onAssign={assignTicket} onPriorityChange={changePriority} onSaveWork={saveTicketWork} />}
+      {showReport && <ReportModal tickets={activeTickets} onClose={() => setShowReport(false)} onCreated={(ticket) => setTickets((current) => [ticket, ...current])} notify={notify} session={session} />}
+      {selectedTicket && <TicketDrawer ticket={selectedTicket} role={userRole} notify={notify} onClose={() => setSelectedTicket(null)} onUpdate={updateTicket} onAssign={assignTicket} onPriorityChange={changePriority} onSaveWork={saveTicketWork} onEdit={editTicketDetails} onArchive={setTicketArchived} />}
       {toast && <div className="toast"><CheckCircle2 size={17} />{toast}</div>}
     </div>
   );
@@ -435,8 +532,8 @@ function Dashboard({ tickets, role, onShowTickets, onReport, onSelect }: { ticke
   </div>;
 }
 
-function TicketsPage({ tickets, query, onQuery, filter, onFilter, onReport, onSelect }: { tickets: Ticket[]; query: string; onQuery: (value: string) => void; filter: string; onFilter: (value: string) => void; onReport: () => void; onSelect: (ticket: Ticket) => void }) {
-  const statuses = ['All status', 'New', 'Acknowledged', 'Assigned', 'In Progress', 'Awaiting Materials', 'Resolved', 'Verified', 'Closed'];
+function TicketsPage({ tickets, query, onQuery, filter, onFilter, onReport, onSelect, role }: { tickets: Ticket[]; query: string; onQuery: (value: string) => void; filter: string; onFilter: (value: string) => void; onReport: () => void; onSelect: (ticket: Ticket) => void; role: string }) {
+  const statuses = ['All status', 'New', 'Acknowledged', 'Assigned', 'In Progress', 'Awaiting Materials', 'Resolved', 'Verified', 'Closed', ...(role === 'administrator' ? ['Archived'] : [])];
   return <div className="page-wrap"><div className="page-heading"><div><div className="eyebrow">FAULT MANAGEMENT</div><h1>Fault tickets</h1><p>Review and manage reports from across the grid.</p></div><button className="button button-primary" onClick={onReport}><Plus size={17} /> Report a fault</button></div><section className="panel ticket-list-panel"><div className="list-toolbar"><div className="filter-search"><Search size={16} /><input value={query} onChange={(event) => onQuery(event.target.value)} placeholder="Search ticket, location or technician..." /></div><div className="filter-actions"><label className="filter-select"><Filter size={15} /><select value={filter} onChange={(event) => onFilter(event.target.value)} aria-label="Filter by status">{statuses.map((status) => <option key={status}>{status}</option>)}</select><ChevronDown size={14} /></label><button className="button button-outline compact"><SlidersHorizontal size={15} /> Filters</button><button className="icon-btn" aria-label="More filters"><MoreHorizontal size={18} /></button></div></div><div className="table-overflow"><table><thead><tr><th>TICKET</th><th>FAULT TYPE</th><th>LOCATION / AREA</th><th>PRIORITY</th><th>STATUS</th><th>ASSIGNEE</th><th>REPORTED</th><th /></tr></thead><tbody>{tickets.map((ticket) => <tr key={ticket.id} onClick={() => onSelect(ticket)}><td><span className="ticket-code">{ticket.id}</span></td><td><span className="fault-cell"><span className="fault-mini"><Zap size={13} /></span>{ticket.category}</span></td><td><span className="location-cell"><MapPin size={13} />{ticket.location}<small>{ticket.area}</small></span></td><td><PriorityBadge priority={ticket.priority} /></td><td><StatusBadge status={ticket.status} /></td><td><span className="assignee"><span className="mini-avatar">{ticket.technician.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span>{ticket.technician}</span></td><td className="muted-cell">{ticket.time}</td><td><button className="row-more" aria-label={`Open ${ticket.id}`}><ChevronRight size={15} /></button></td></tr>)}</tbody></table>{tickets.length === 0 && <div className="empty-state"><Search size={24} /><strong>No matching tickets</strong><span>Try changing your search or filters.</span></div>}</div><div className="table-footer"><span>Showing <strong>{tickets.length}</strong> tickets</span><div className="pagination"><button aria-label="Previous page"><ChevronLeft size={15} /></button><button className="current-page">1</button><button>2</button><button>3</button><span>…</span><button>12</button><button aria-label="Next page"><ChevronRight size={15} /></button></div></div></section></div>;
 }
 
@@ -690,7 +787,7 @@ function SettingsPage({ notify }: { notify: (message: string) => void }) {
       <div className="settings-layout">
         <div className="settings-menu"><button className="selected"><Building2 size={16} /> General</button><button><Bell size={16} /> Notifications</button><button><ShieldCheck size={16} /> Security & access</button><button><MapPin size={16} /> Service areas</button><button><BriefcaseBusiness size={16} /> Teams & categories</button><button><Paperclip size={16} /> File storage</button></div>
         <div className="settings-content">
-          <div className="settings-title"><div><h2>Workspace details</h2><p>Basic information about your utility workspace.</p></div><div className="settings-logo"><Zap size={19} fill="currentColor" /></div></div>
+          <div className="settings-title"><div><h2>Workspace details</h2><p>Basic information about your utility workspace.</p></div><div className="settings-logo"><img src="/ecg-logo.jpg" alt="" /></div></div>
           <label>Organization name<input value={settings.organizationName} onChange={(event) => updateSetting('organizationName', event.target.value)} /></label>
           <label>Support email<input type="email" value={settings.supportEmail} onChange={(event) => updateSetting('supportEmail', event.target.value)} /></label>
           <label>Default service region<select value={settings.region} onChange={(event) => updateSetting('region', event.target.value)}><option>Eastern Region</option><option>Greater Accra</option><option>Ashanti</option><option>Central</option></select></label>
@@ -727,6 +824,7 @@ function isNearDuplicate(ticket: Ticket, category: string, description: string, 
 
 function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets: Ticket[]; onClose: () => void; onCreated: (ticket: Ticket) => void; notify: (message: string) => void; session: { user: { id: string; email?: string; user_metadata?: Record<string, string> } } | null }) {
   const [category, setCategory] = useState('');
+  const [districtName, setDistrictName] = useState('');
   const [description, setDescription] = useState('');
   const [address, setAddress] = useState('');
   const [contact, setContact] = useState(session?.user.user_metadata?.full_name || '');
@@ -774,8 +872,8 @@ function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!category || description.trim().length < 10 || !address.trim() || !contact.trim() || (!email.trim() && !phone.trim())) {
-      notify('Complete the required fields, including a phone number or email. Description must be at least 10 characters.');
+    if (!category || !districtName || description.trim().length < 10 || !address.trim() || !contact.trim() || (!email.trim() && !phone.trim())) {
+      notify('Complete the required fields, including a district and a phone number or email. Description must be at least 10 characters.');
       return;
     }
     setSubmitting(true);
@@ -790,7 +888,7 @@ function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets
     const now = new Date();
     const localTicket: Ticket = {
       id: `FLT-${now.getFullYear()}-${String(Math.floor(843 + Math.random() * 9000)).padStart(4, '0')}`,
-      category, description: description.trim(), location: address.trim(), area: 'Accra Central', priority, status: 'New',
+      category, description: description.trim(), location: address.trim(), area: districtName, districtName, priority, status: 'New',
       reporter: contact.trim(), technician: 'Unassigned', time: 'Just now', latitude: latitude ?? 5.59, longitude: longitude ?? -0.19,
     };
     if (supabase && session) {
@@ -804,7 +902,7 @@ function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets
       }
       const { data, error } = await supabase.from('tickets').insert({
         reporter_id: session.user.id, reporter_email: email.trim() || session.user.email || null, category_id: categoryRow.id, description: localTicket.description,
-        address: localTicket.location, latitude, longitude, priority, status: 'New', reporter_name: contact.trim(), reporter_phone: phone || null,
+        address: localTicket.location, district_name: districtName, latitude, longitude, priority, status: 'New', reporter_name: contact.trim(), reporter_phone: phone || null,
         reported_at: now.toISOString(), transformer_id: transformerUuid, transformer_reported_id: transformerId.trim() || null, transformer_reported_location: transformerLocation || null,
         transformer_rating_at_report: transformerRating || null, transformer_pole_platform_info: polePlatform || null,
         transformer_visible_damage: visibleDamage || null, transformer_oil_leakage: oilLeakage, transformer_fire_or_burning: fireOrBurning,
@@ -845,6 +943,7 @@ function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets
           <form onSubmit={submit}>
             <div className="form-grid">
               <label className="form-field full-field">Fault type <span className="required">*</span><select value={category} onChange={(event) => setCategory(event.target.value)} required><option value="">Select a fault category</option>{categories.map((item) => <option key={item}>{item}</option>)}</select></label>
+              <label className="form-field full-field">District <span className="required">*</span><select value={districtName} onChange={(event) => setDistrictName(event.target.value)} required><option value="" disabled>Select a district</option>{districts.map((district) => <option key={district} value={district}>{district}</option>)}</select></label>
               {category === 'Damaged Transformer' && <div className="transformer-fields full-field">
                 <div className="eyebrow">TRANSFORMER DETAILS</div>
                 <div className="form-grid">
@@ -877,7 +976,7 @@ function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets
   );
 }
 
-function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPriorityChange, onSaveWork }: {
+function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPriorityChange, onSaveWork, onEdit, onArchive }: {
   ticket: Ticket;
   role: string;
   notify: (message: string) => void;
@@ -886,15 +985,42 @@ function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPri
   onAssign: (ticket: Ticket, technician: string) => Promise<void>;
   onPriorityChange: (ticket: Ticket, priority: Priority) => Promise<void>;
   onSaveWork: (ticket: Ticket, notes: string, materials: string, resolution: string) => Promise<void>;
+  onEdit: (ticket: Ticket, details: TicketEdit) => Promise<boolean>;
+  onArchive: (ticket: Ticket, archived: boolean) => Promise<boolean>;
 }) {
   const [showSafety, setShowSafety] = useState(false);
   const [safetyConfirmed, setSafetyConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState<TicketEdit>({
+    category: ticket.category,
+    description: ticket.description,
+    location: ticket.location,
+    area: ticket.districtName || '',
+    reporter: ticket.reporter,
+    reporterPhone: ticket.reporterPhone || '',
+    reporterEmail: ticket.reporterEmail || '',
+  });
   const [notes, setNotes] = useState(ticket.notes || '');
   const [materials, setMaterials] = useState(ticket.materialsUsed || '');
   const [resolution, setResolution] = useState(ticket.resolution || '');
   const [suggestedResponse, setSuggestedResponse] = useState(`We’ve received your report (${ticket.id}) and our team is reviewing it. Current status: ${ticket.status}.`);
   const [history, setHistory] = useState<{ from_status: string | null; to_status: string; created_at: string; note: string | null }[]>([]);
+  useEffect(() => {
+    setEditing(false);
+    setEditDraft({
+      category: ticket.category,
+      description: ticket.description,
+      location: ticket.location,
+      area: ticket.districtName || '',
+      reporter: ticket.reporter,
+      reporterPhone: ticket.reporterPhone || '',
+      reporterEmail: ticket.reporterEmail || '',
+    });
+    setNotes(ticket.notes || '');
+    setMaterials(ticket.materialsUsed || '');
+    setResolution(ticket.resolution || '');
+  }, [ticket.id]);
   useEffect(() => {
     const client = supabase;
     if (!client) return;
@@ -919,12 +1045,52 @@ function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPri
     'In Progress': 'Awaiting Materials', 'Awaiting Materials': 'Resolved',
     Resolved: 'Verified', Verified: 'Closed', Closed: 'Reopened', Reopened: 'Assigned',
   };
-  const canManage = role === 'administrator' || role === 'supervisor';
-  const canWork = canManage || role === 'technician';
+  const isAdministrator = role === 'administrator';
+  const isArchived = Boolean(ticket.archivedAt);
+  const canManage = !isArchived && (isAdministrator || role === 'supervisor');
+  const canWork = !isArchived && (canManage || role === 'technician');
   const targetStatus = nextStatus[ticket.status] || 'Assigned';
   const saveWork = async () => {
     setBusy(true);
     await onSaveWork(ticket, notes, materials, resolution);
+    setBusy(false);
+  };
+  const saveEdit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setBusy(true);
+    const saved = await onEdit(ticket, editDraft);
+    setBusy(false);
+    if (saved) setEditing(false);
+  };
+  const changeArchiveState = async () => {
+    const message = isArchived
+      ? `Restore ticket ${ticket.id} to active ticket lists?`
+      : `Archive ticket ${ticket.id}? It will be hidden from operational lists but its history will be retained.`;
+    if (!window.confirm(message)) return;
+    setBusy(true);
+    await onArchive(ticket, !isArchived);
+    setBusy(false);
+  };
+  const beginEdit = async () => {
+    if (!isAdministrator) return;
+    setBusy(true);
+    if (supabase) {
+      const { data, error } = await supabase.from('tickets')
+        .select('reporter_phone,reporter_email')
+        .eq('ticket_code', ticket.id)
+        .single();
+      if (error) {
+        notify(`Unable to load reporter contact details: ${error.message}`);
+        setBusy(false);
+        return;
+      }
+      setEditDraft((current) => ({
+        ...current,
+        reporterPhone: data.reporter_phone || '',
+        reporterEmail: data.reporter_email || '',
+      }));
+    }
+    setEditing(true);
     setBusy(false);
   };
   const update = async (status: TicketStatus) => {
@@ -951,10 +1117,25 @@ function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPri
           <button className="icon-btn" onClick={onClose} aria-label="Close ticket"><X size={19} /></button>
         </div>
         <div className="drawer-body">
-          <div className="drawer-badges"><PriorityBadge priority={ticket.priority} /><StatusBadge status={ticket.status} /></div>
-          <h3>{ticket.category}</h3>
+          <div className="drawer-badges"><PriorityBadge priority={ticket.priority} /><StatusBadge status={ticket.status} />{isArchived && <span className="archived-badge">Archived</span>}</div>
+          {isAdministrator && <div className="drawer-admin-actions">
+            <button type="button" className="button button-outline compact" disabled={busy} onClick={() => { if (editing) setEditing(false); else void beginEdit(); }}>{editing ? <X size={14} /> : <Pencil size={14} />}{editing ? 'Cancel edit' : 'Edit report'}</button>
+            <button type="button" className="button button-outline compact" disabled={busy} onClick={() => void changeArchiveState()}>{isArchived ? <ArchiveRestore size={14} /> : <Archive size={14} />}{isArchived ? 'Restore ticket' : 'Archive ticket'}</button>
+          </div>}
+          {editing ? <form className="drawer-edit-form" onSubmit={(event) => { void saveEdit(event); }}>
+            <label className="form-field">Fault type<select value={editDraft.category} onChange={(event) => setEditDraft({ ...editDraft, category: event.target.value })} required>{categories.map((category) => <option key={category} value={category}>{category}</option>)}</select></label>
+            <label className="form-field">District<select value={editDraft.area} onChange={(event) => setEditDraft({ ...editDraft, area: event.target.value })}><option value="">Keep current area / no district</option>{districts.map((district) => <option key={district} value={district}>{district}</option>)}</select></label>
+            <label className="form-field">Problem description<textarea value={editDraft.description} onChange={(event) => setEditDraft({ ...editDraft, description: event.target.value })} minLength={10} required rows={4} /></label>
+            <label className="form-field">Location / address<input value={editDraft.location} onChange={(event) => setEditDraft({ ...editDraft, location: event.target.value })} required /></label>
+            <label className="form-field">Reporter name<input value={editDraft.reporter} onChange={(event) => setEditDraft({ ...editDraft, reporter: event.target.value })} required /></label>
+            <label className="form-field">Reporter email<input type="email" value={editDraft.reporterEmail} onChange={(event) => setEditDraft({ ...editDraft, reporterEmail: event.target.value })} /></label>
+            <label className="form-field">Reporter phone<input type="tel" value={editDraft.reporterPhone} onChange={(event) => setEditDraft({ ...editDraft, reporterPhone: event.target.value })} /></label>
+            <div className="drawer-edit-actions"><button type="button" className="button button-outline compact" disabled={busy} onClick={() => setEditing(false)}>Cancel</button><button type="submit" className="button button-primary compact" disabled={busy}>{busy ? <RefreshCw size={14} className="spin" /> : <Save size={14} />} Save changes</button></div>
+          </form> : <>
+            <h3>{ticket.category}</h3>
+            <p className="drawer-description">{ticket.description}</p>
+          </>}
           {canManage && <label className="priority-control">Change priority<select value={ticket.priority} onChange={(event) => { const value = event.target.value; if (value === 'Critical' || value === 'High' || value === 'Medium' || value === 'Low') void onPriorityChange(ticket, value); }}><option>Critical</option><option>High</option><option>Medium</option><option>Low</option></select></label>}
-          <p className="drawer-description">{ticket.description}</p>
           <div className="ai-summary"><div><Sparkles size={14} /><strong>AI supervisor summary</strong></div><p>{ticket.category} reported at {ticket.location}. {descriptionSummary}</p><label>Suggested reporter response<textarea value={suggestedResponse} onChange={(event) => setSuggestedResponse(event.target.value)} disabled={!canManage} rows={2} /></label>{canManage && <button className="copy-response" onClick={() => { void navigator.clipboard.writeText(suggestedResponse); notify('Suggested response copied.'); }}>Copy response</button>}</div>
           <div className="drawer-section">
             <h4>FAULT LOCATION</h4>
@@ -1020,7 +1201,12 @@ function ProfileCompletionScreen({ profile, onComplete, onSignOut }: { profile: 
   };
 
   return <div className="auth-page">
-    <div className="auth-art"><div className="auth-art-grid" /><div className="brand auth-brand"><div className="brand-mark"><Zap size={20} fill="currentColor" /></div><span>ECG Fault Desk</span></div><div className="auth-message"><div className="eyebrow"><span className="live-dot" /> ELECTRICITY COMPANY OF GHANA</div><h1>One last step<br />to get started.</h1><p>Update your initial password and complete your staff profile before entering the workspace.</p></div><div className="auth-art-footer"><ShieldCheck size={15} /> Secure operations workspace</div></div>
+    <div className="auth-art">
+      <div className="auth-art-grid" />
+      <div className="brand auth-brand"><BrandContent /></div>
+      <div className="auth-message"><div className="eyebrow"><span className="live-dot" /> ELECTRICITY COMPANY OF GHANA</div><h1>One last step<br />to get started.</h1><p>Update your initial password and complete your staff profile before entering the workspace.</p></div>
+      <div className="auth-art-footer"><ShieldCheck size={15} /> Secure operations workspace</div>
+    </div>
     <div className="auth-form-side"><form className="auth-form profile-completion-form" onSubmit={submit}>
       <div className="auth-icon"><ShieldCheck size={21} /></div>
       <div className="eyebrow">FIRST SIGN-IN SETUP</div>
@@ -1068,7 +1254,12 @@ function PasswordRecoveryScreen({ onComplete, onCancel }: { onComplete: (passwor
   };
 
   return <div className="auth-page">
-    <div className="auth-art"><div className="auth-art-grid" /><div className="brand auth-brand"><div className="brand-mark"><Zap size={20} fill="currentColor" /></div><span>ECG Fault Desk</span></div><div className="auth-message"><div className="eyebrow"><span className="live-dot" /> ELECTRICITY COMPANY OF GHANA</div><h1>Secure your<br />workspace access.</h1><p>Choose a new password to finish resetting your ECG Fault Desk account.</p></div><div className="auth-art-footer"><ShieldCheck size={15} /> Secure operations workspace</div></div>
+    <div className="auth-art">
+      <div className="auth-art-grid" />
+      <div className="brand auth-brand"><BrandContent /></div>
+      <div className="auth-message"><div className="eyebrow"><span className="live-dot" /> ELECTRICITY COMPANY OF GHANA</div><h1>Secure your<br />workspace access.</h1><p>Choose a new password to finish resetting your Eastern Operation FaultHub account.</p></div>
+      <div className="auth-art-footer"><ShieldCheck size={15} /> Secure operations workspace</div>
+    </div>
     <div className="auth-form-side">
       <form className="auth-form" onSubmit={submit}>
         <div className="auth-icon"><LockKeyhole size={21} /></div>
@@ -1148,7 +1339,12 @@ function AuthScreen({ error, onSignedIn }: { error: string; onSignedIn: (session
   };
   return (
     <div className="auth-page">
-      <div className="auth-art"><div className="auth-art-grid" /><div className="brand auth-brand"><div className="brand-mark"><Zap size={20} fill="currentColor" /></div><span>ECG Fault Desk</span></div><div className="auth-message"><div className="eyebrow"><span className="live-dot" /> ELECTRICITY COMPANY OF GHANA</div><h1>Keep the power<br />moving forward.</h1><p>One workspace for every fault, every field team, and every community you serve.</p><div className="auth-art-stats"><div><strong>98.4%</strong><span>grid availability</span></div><div><strong>24 min</strong><span>avg. response time</span></div></div></div><div className="auth-art-footer"><ShieldCheck size={15} /> Secure operations workspace</div></div>
+      <div className="auth-art">
+        <div className="auth-art-grid" />
+        <div className="brand auth-brand"><BrandContent /></div>
+        <div className="auth-message"><div className="eyebrow"><span className="live-dot" /> ELECTRICITY COMPANY OF GHANA</div><h1>Keep the power<br />moving forward.</h1><p>One workspace for every fault, every field team, and every community you serve.</p><div className="auth-art-stats"><div><strong>98.4%</strong><span>grid availability</span></div><div><strong>24 min</strong><span>avg. response time</span></div></div></div>
+        <div className="auth-art-footer"><ShieldCheck size={15} /> Secure operations workspace</div>
+      </div>
       <div className="auth-form-side">
         <form className="auth-form" onSubmit={passwordResetMode ? requestPasswordReset : authenticate}>
           <div className="auth-icon"><LockKeyhole size={21} /></div>
