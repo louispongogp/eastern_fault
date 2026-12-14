@@ -67,27 +67,9 @@ Deno.serve(async (request: Request) => {
       ? body.password
       : null;
     const role = typeof body.role === "string" && roleNames.has(body.role) ? body.role : null;
-    const hasAccessRequestId = body.access_request_id !== undefined && body.access_request_id !== null;
-    const accessRequestId = hasAccessRequestId ? readText(body.access_request_id, 1, 80) : null;
 
     if (!fullName || !email || !email.includes("@") || !staffId || !districtName || !phone || !designation || !password || !role) {
       return respond({ error: "Enter valid account details and an initial password of at least 10 characters." }, 400);
-    }
-    if (hasAccessRequestId && !accessRequestId) return respond({ error: "The linked access request identifier is invalid." }, 400);
-
-    if (accessRequestId) {
-      const { data: accessRequest, error: requestError } = await adminClient
-        .from("access_requests")
-        .select("id,email,status,created_user_id")
-        .eq("id", accessRequestId)
-        .single();
-      if (requestError || !accessRequest) return respond({ error: "The linked access request could not be found." }, 404);
-      if (accessRequest.created_user_id || accessRequest.status === "rejected") {
-        return respond({ error: "This access request is already linked to an account or has been declined." }, 409);
-      }
-      if (accessRequest.email.trim().toLowerCase() !== email) {
-        return respond({ error: "The account email must match the access request." }, 400);
-      }
     }
 
     const { data: created, error: createError } = await adminClient.auth.admin.createUser({
@@ -132,38 +114,16 @@ Deno.serve(async (request: Request) => {
       }, 500);
     }
 
-    if (accessRequestId) {
-      const { data: linkedRequest, error: linkError } = await adminClient
-        .from("access_requests")
-        .update({ status: "approved", created_user_id: created.user.id, reviewed_by: authData.user.id })
-        .eq("id", accessRequestId)
-        .is("created_user_id", null)
-        .neq("status", "rejected")
-        .select("id")
-        .maybeSingle();
-      if (linkError || !linkedRequest) {
-        const { error: deleteError } = await adminClient.auth.admin.deleteUser(created.user.id);
-        if (deleteError) {
-          return respond({
-            error: "The account was created, but its access request could not be linked and automatic cleanup failed. Contact an administrator before retrying.",
-            user: { id: created.user.id, email },
-          }, 500);
-        }
-        return respond({ error: "The access request changed during account creation. The new account was rolled back; refresh and try again." }, 409);
-      }
-    }
-
     const { error: auditError } = await adminClient.from("audit_logs").insert({
       actor_id: authData.user.id,
       entity_type: "profile",
       entity_id: created.user.id,
       action: "admin_user_created",
-      details: { email, role, access_request_id: accessRequestId },
+      details: { email, role },
     });
 
     return respond({
       user: { id: created.user.id, email },
-      access_request_id: accessRequestId,
       warning: auditError ? "Account created, but the audit event could not be recorded. Notify your system administrator." : null,
     });
   }

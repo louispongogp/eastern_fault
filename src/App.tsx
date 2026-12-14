@@ -18,7 +18,6 @@ import { isSupabaseConfigured, supabase } from './lib/supabase';
 type Page = 'Overview' | 'Tickets' | 'Live map' | 'Technicians' | 'Transformers' | 'Reports' | 'Users' | 'Settings';
 type NotificationItem = { id: string; title: string; message: string; created_at: string; read_at: string | null; user_id: string | null };
 type UserProfile = { full_name: string; email: string; phone: string; staff_id: string; district_name: string; designation: string };
-type AccessRequest = { id: string; full_name: string; email: string; staff_id: string; district_name: string; phone_number: string; designation: string; status: string; created_at: string; created_user_id: string | null };
 type ManagedAccountForm = UserProfile & { password: string; role: string };
 type ProfileStatus = 'loading' | 'ready' | 'required' | 'error';
 type TicketRow = Record<string, unknown> & {
@@ -498,16 +497,12 @@ function ReportsPage({ tickets, notify }: { tickets: Ticket[]; notify: (message:
 
 function UsersPage({ role, notify }: { role: string; notify: (message: string) => void }) {
   const [users, setUsers] = useState<{ id: string; name: string; email: string; phone: string | null; role: string }[]>([]);
-  const [accessRequests, setAccessRequests] = useState<AccessRequest[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(isSupabaseConfigured);
-  const [loadingRequests, setLoadingRequests] = useState(isSupabaseConfigured);
   const [loadError, setLoadError] = useState('');
-  const [requestError, setRequestError] = useState('');
   const [query, setQuery] = useState('');
   const [createAccountOpen, setCreateAccountOpen] = useState(false);
   const [creatingAccount, setCreatingAccount] = useState(false);
   const [createAccountError, setCreateAccountError] = useState('');
-  const [linkedRequestId, setLinkedRequestId] = useState<string | null>(null);
   const [accountForm, setAccountForm] = useState<ManagedAccountForm>({
     full_name: '', email: '', phone: '', staff_id: '', district_name: '', designation: '', password: '', role: 'customer',
   });
@@ -534,14 +529,7 @@ function UsersPage({ role, notify }: { role: string; notify: (message: string) =
         phone: profile.phone,
         role: (profile.roles as { name?: string } | null)?.name || 'customer',
       })));
-      if (role === 'administrator') {
-        const { data, error } = await client.from('access_requests').select('id,full_name,email,staff_id,district_name,phone_number,designation,status,created_at,created_user_id').order('created_at', { ascending: false });
-        if (!active) return;
-        if (error) setRequestError(`Unable to load access requests: ${error.message}`);
-        else if (data) setAccessRequests(data);
-      }
       setLoadingUsers(false);
-      setLoadingRequests(false);
     };
     void loadAdministration();
     return () => { active = false; };
@@ -557,18 +545,17 @@ function UsersPage({ role, notify }: { role: string; notify: (message: string) =
     notify('User role updated');
   };
   const visibleUsers = users.filter((user) => [user.name, user.email, user.role].some((value) => value.toLowerCase().includes(query.toLowerCase())));
-  const openAccountForm = (request?: AccessRequest) => {
-    setLinkedRequestId(request?.id ?? null);
+  const openAccountForm = () => {
     setCreateAccountError('');
     setAccountForm({
-      full_name: request?.full_name ?? '',
-      email: request?.email ?? '',
-      phone: request?.phone_number ?? '',
-      staff_id: request?.staff_id ?? '',
-      district_name: request?.district_name ?? '',
-      designation: request?.designation ?? '',
+      full_name: '',
+      email: '',
+      phone: '',
+      staff_id: '',
+      district_name: '',
+      designation: '',
       password: '',
-      role: request ? 'technician' : 'customer',
+      role: 'customer',
     });
     setCreateAccountOpen(true);
   };
@@ -589,7 +576,7 @@ function UsersPage({ role, notify }: { role: string; notify: (message: string) =
     setCreatingAccount(true);
     setCreateAccountError('');
     const { data, error } = await supabase.functions.invoke('account-management', {
-      body: { action: 'create_user', ...accountForm, access_request_id: linkedRequestId },
+      body: { action: 'create_user', ...accountForm },
     });
     const invocationError = error ? await getFunctionErrorMessage(error) : null;
     if (invocationError || data?.error || !data?.user?.id) {
@@ -605,25 +592,10 @@ function UsersPage({ role, notify }: { role: string; notify: (message: string) =
       phone: accountForm.phone,
       role: accountForm.role,
     }]);
-    if (linkedRequestId) {
-      setAccessRequests((current) => current.map((request) => request.id === linkedRequestId
-        ? { ...request, status: 'approved', created_user_id: userId }
-        : request));
-    }
     setCreatingAccount(false);
     setCreateAccountOpen(false);
     setAccountForm((current) => ({ ...current, password: '' }));
     notify(data.warning || `Account created for ${accountForm.email}. Share the initial password securely; the user must change it at first sign-in.`);
-  };
-  const reviewRequest = async (id: string, status: 'approved' | 'rejected') => {
-    if (supabase) {
-      const { data: authData, error: authError } = await supabase.auth.getUser();
-      if (authError || !authData.user) { notify(`Unable to review request: ${authError?.message || 'You are not signed in.'}`); return; }
-      const { error } = await supabase.from('access_requests').update({ status, reviewed_by: authData.user.id }).eq('id', id);
-      if (error) { notify(`Unable to review request: ${error.message}`); return; }
-    }
-    setAccessRequests((current) => current.map((request) => request.id === id ? { ...request, status } : request));
-    notify(`Access request ${status}`);
   };
   return <div className="page-wrap">
     <div className="page-heading"><div><div className="eyebrow">ACCESS CONTROL</div><h1>Users & roles</h1><p>Manage team members and system access.</p></div>{role === 'administrator' && <button className="button button-primary" onClick={() => openAccountForm()}><Plus size={17} /> Create user account</button>}</div>
@@ -633,11 +605,6 @@ function UsersPage({ role, notify }: { role: string; notify: (message: string) =
       {loadError && <div className="error-banner"><AlertTriangle size={15} />{loadError}</div>}
       {loadingUsers ? <div className="empty-state"><RefreshCw size={22} className="spin" /><span>Loading users…</span></div> : <div className="table-overflow"><table><thead><tr><th>USER</th><th>EMAIL</th><th>PHONE</th><th>ROLE</th></tr></thead><tbody>{visibleUsers.map((user) => <tr key={user.id}><td><span className="assignee"><span className="mini-avatar">{user.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span>{user.name}</span></td><td>{user.email}</td><td className="muted-cell">{user.phone || '—'}</td><td><select className="role-select" value={user.role} disabled={role !== 'administrator'} onChange={(event) => { void changeRole(user.id, event.target.value); }} aria-label={`Role for ${user.name}`}>{roleOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></td></tr>)}</tbody></table>{visibleUsers.length === 0 && <div className="empty-state"><Users size={24} /><strong>No matching users</strong><span>Try a different search.</span></div>}</div>}
     </section>
-    {role === 'administrator' && <section className="panel access-requests-panel">
-      <div className="panel-heading"><div><h2>Staff access requests</h2><p>Review submitted staff details before provisioning an account.</p></div><span className="request-count">{accessRequests.filter((request) => request.status === 'pending').length} pending</span></div>
-      {requestError && <div className="error-banner"><AlertTriangle size={15} />{requestError}</div>}
-      {loadingRequests ? <div className="empty-state"><RefreshCw size={22} className="spin" /><span>Loading requests…</span></div> : accessRequests.length === 0 ? <div className="empty-state"><ClipboardList size={23} /><strong>No access requests</strong><span>New staff requests will appear here for administrator review.</span></div> : <div className="table-overflow"><table><thead><tr><th>APPLICANT</th><th>STAFF ID</th><th>DISTRICT</th><th>PHONE</th><th>DESIGNATION</th><th>STATUS</th><th>ACTION</th></tr></thead><tbody>{accessRequests.map((request) => <tr key={request.id}><td><span className="request-applicant"><strong>{request.full_name}</strong><small>{request.email}</small></span></td><td>{request.staff_id}</td><td>{request.district_name}</td><td>{request.phone_number}</td><td>{request.designation}</td><td><span className={`status-badge ${request.status === 'approved' ? 'green' : request.status === 'rejected' ? 'red' : 'amber'}`}><i />{request.status}</span></td><td>{request.created_user_id ? <span className="muted-cell">Account created</span> : request.status !== 'rejected' ? <div className="request-actions"><button onClick={() => openAccountForm(request)}>Create account</button>{request.status === 'pending' && <button onClick={() => { void reviewRequest(request.id, 'rejected'); }}>Decline</button>}</div> : <span className="muted-cell">Declined</span>}</td></tr>)}</tbody></table></div>}
-    </section>}
     {createAccountOpen && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !creatingAccount) closeAccountForm(); }}>
       <div className="report-modal account-modal" role="dialog" aria-modal="true" aria-labelledby="create-account-title">
         <button type="button" className="modal-close icon-btn" onClick={closeAccountForm} aria-label="Close" disabled={creatingAccount}><X size={19} /></button>
@@ -1119,43 +1086,23 @@ function PasswordRecoveryScreen({ onComplete, onCancel }: { onComplete: (passwor
 }
 
 function AuthScreen({ error, onSignedIn }: { error: string; onSignedIn: (session: { user: { id: string; email?: string; user_metadata?: Record<string, string> } }) => void }) {
-  const [requestAccess, setRequestAccess] = useState(false);
-  const [accessSubmitted, setAccessSubmitted] = useState(false);
   const [passwordResetMode, setPasswordResetMode] = useState(false);
   const [resetEmailSent, setResetEmailSent] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [fullName, setFullName] = useState('');
-  const [staffId, setStaffId] = useState('');
-  const [districtName, setDistrictName] = useState('');
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [designation, setDesignation] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(error);
   const authenticate = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!supabase) {
-      setMessage('Connect Supabase to submit access requests or authenticate.');
+      setMessage('Connect Supabase to authenticate.');
       return;
     }
     setBusy(true);
-    if (requestAccess) {
-      const { error: requestError } = await supabase.from('access_requests').insert({
-        full_name: fullName.trim(),
-        email: email.trim(),
-        staff_id: staffId.trim(),
-        district_name: districtName.trim(),
-        phone_number: phoneNumber.trim(),
-        designation: designation.trim(),
-      });
-      if (requestError) setMessage(`Unable to submit your request: ${requestError.message}`);
-      else setAccessSubmitted(true);
-    } else {
-      const { data, error: authError } = await supabase.auth.signInWithPassword({ email, password });
-      if (authError) setMessage(authError.message);
-      else if (data.session) onSignedIn(data.session as unknown as { user: { id: string; email?: string; user_metadata?: Record<string, string> } });
-    }
+    const { data, error: authError } = await supabase.auth.signInWithPassword({ email, password });
+    if (authError) setMessage(authError.message);
+    else if (data.session) onSignedIn(data.session as unknown as { user: { id: string; email?: string; user_metadata?: Record<string, string> } });
     setBusy(false);
   };
   const requestPasswordReset = async (event: React.FormEvent) => {
@@ -1203,45 +1150,28 @@ function AuthScreen({ error, onSignedIn }: { error: string; onSignedIn: (session
     <div className="auth-page">
       <div className="auth-art"><div className="auth-art-grid" /><div className="brand auth-brand"><div className="brand-mark"><Zap size={20} fill="currentColor" /></div><span>ECG Fault Desk</span></div><div className="auth-message"><div className="eyebrow"><span className="live-dot" /> ELECTRICITY COMPANY OF GHANA</div><h1>Keep the power<br />moving forward.</h1><p>One workspace for every fault, every field team, and every community you serve.</p><div className="auth-art-stats"><div><strong>98.4%</strong><span>grid availability</span></div><div><strong>24 min</strong><span>avg. response time</span></div></div></div><div className="auth-art-footer"><ShieldCheck size={15} /> Secure operations workspace</div></div>
       <div className="auth-form-side">
-        {accessSubmitted ? <div className="access-success">
-          <div className="success-check"><Check size={26} /></div>
-          <div className="eyebrow">REQUEST SUBMITTED</div>
-          <h2>Thanks, {fullName.trim()}.</h2>
-          <p>Your staff access request for {districtName} has been sent for administrator review. We’ll contact you at {email}.</p>
-          <button className="button button-primary auth-submit" onClick={() => { setAccessSubmitted(false); setRequestAccess(false); setMessage(''); }}>Back to sign in</button>
-        </div> : <form className={`auth-form ${requestAccess ? 'access-request-form' : ''}`} onSubmit={passwordResetMode ? requestPasswordReset : authenticate}>
+        <form className="auth-form" onSubmit={passwordResetMode ? requestPasswordReset : authenticate}>
           <div className="auth-icon"><LockKeyhole size={21} /></div>
-          <div className="eyebrow">{passwordResetMode ? 'PASSWORD RESET' : requestAccess ? 'STAFF ACCESS REQUEST' : 'WELCOME BACK'}</div>
-          <h2>{passwordResetMode ? 'Reset your password' : requestAccess ? 'Request staff access' : 'Sign in to your workspace'}</h2>
-          <p>{passwordResetMode ? 'Enter your work email and we’ll send a secure reset link.' : requestAccess ? 'Submit your staff details for administrator review.' : 'Enter the username and password provided by your administrator.'}</p>
+          <div className="eyebrow">{passwordResetMode ? 'PASSWORD RESET' : 'WELCOME BACK'}</div>
+          <h2>{passwordResetMode ? 'Reset your password' : 'Sign in to your workspace'}</h2>
+          <p>{passwordResetMode ? 'Enter your work email and we’ll send a secure reset link.' : 'Enter the username and password provided by your administrator.'}</p>
           {message && <div className="auth-error"><AlertTriangle size={15} />{message}</div>}
           {passwordResetMode ? <>
             <label>Work email<input autoComplete="email" type="email" placeholder="you@utility.com" value={email} onChange={(event) => { setEmail(event.target.value); setResetEmailSent(false); }} required /></label>
             {resetEmailSent && <div className="auth-success-message" role="status">If an account exists for that email, a reset link has been sent. Check your inbox and spam folder.</div>}
             <button type="submit" className="button button-primary auth-submit" disabled={busy}>{busy ? 'Sending…' : 'Send reset link'}</button>
-          </> : requestAccess ? <>
-            <label>Full name<input autoComplete="name" value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Your full name" required /></label>
-            <div className="access-form-grid">
-              <label>Staff ID<input value={staffId} onChange={(event) => setStaffId(event.target.value)} placeholder="Your staff ID" required /></label>
-              <label>District name<select value={districtName} onChange={(event) => setDistrictName(event.target.value)} required><option value="" disabled>Select a district</option>{districts.map((district) => <option key={district} value={district}>{district}</option>)}</select></label>
-              <label>Phone number<input autoComplete="tel" type="tel" value={phoneNumber} onChange={(event) => setPhoneNumber(event.target.value)} placeholder="+233 20 000 0000" minLength={7} required /></label>
-              <label>Designation<input value={designation} onChange={(event) => setDesignation(event.target.value)} placeholder="e.g. Field Technician" required /></label>
-            </div>
-            <label>Work email<input autoComplete="email" type="email" placeholder="you@utility.com" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
-            <button type="submit" className="button button-primary auth-submit" disabled={busy}>{busy ? 'Submitting…' : <>Submit access request <ArrowUpRight size={15} /></>}</button>
-            <div className="access-privacy"><LockKeyhole size={13} /> Your staff details are visible only to workspace administrators.</div>
           </> : <>
             <button type="button" className="microsoft-button" disabled={busy} onClick={() => { void signInWithMicrosoft(); }}><span className="microsoft-mark"><i /><i /><i /><i /></span>Continue with Microsoft</button>
             <div className="auth-separator"><span>OR SIGN IN WITH EMAIL</span></div>
             <label>Username (work email)<input autoComplete="username" type="email" placeholder="you@utility.com" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
             <label>Password<div className="password-field"><input autoComplete="current-password" type={showPassword ? 'text' : 'password'} placeholder="Enter your password" value={password} onChange={(event) => setPassword(event.target.value)} required /><button type="button" className="icon-btn" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label>
-            <div className="auth-options"><label><input type="checkbox" defaultChecked /> Remember me</label><button type="button" onClick={() => { setPasswordResetMode(true); setRequestAccess(false); setResetEmailSent(false); setMessage(''); }}>Forgot password?</button></div>
+            <div className="auth-options"><label><input type="checkbox" defaultChecked /> Remember me</label><button type="button" onClick={() => { setPasswordResetMode(true); setResetEmailSent(false); setMessage(''); }}>Forgot password?</button></div>
             <button type="submit" className="button button-primary auth-submit" disabled={busy}>{busy ? 'Please wait…' : <>Sign in <ArrowUpRight size={15} /></>}</button>
             <div className="auth-separator"><span>SECURE ACCESS</span></div>
             <div className="auth-security"><ShieldCheck size={15} /> Protected by Supabase authentication and role-based access</div>
           </>}
-        </form>}
-        <div className="auth-help">{passwordResetMode ? <button onClick={() => { setPasswordResetMode(false); setResetEmailSent(false); setMessage(''); }}>Back to sign in</button> : requestAccess || accessSubmitted ? <>Already have access? <button onClick={() => { setRequestAccess(false); setAccessSubmitted(false); setMessage(''); }}>Sign in</button></> : <>Staff member? <button onClick={() => { setRequestAccess(true); setMessage(''); }}>Request access</button></>}</div>
+        </form>
+        <div className="auth-help">{passwordResetMode ? <button onClick={() => { setPasswordResetMode(false); setResetEmailSent(false); setMessage(''); }}>Back to sign in</button> : 'Need access? Contact your workspace administrator to create an account.'}</div>
       </div>
     </div>
   );

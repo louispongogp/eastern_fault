@@ -14,7 +14,7 @@ Responsive fault reporting and field-operations dashboard for Electricity Compan
 1. Create a Supabase project.
 2. Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. The anon key is intended for browser use; never put a service-role key in the frontend.
 3. Apply the migrations in order: `202612120001_initial_schema.sql`, then `202612120002_admin_managed_accounts.sql`. They create the relational schema, seed data, RLS policies, audit triggers, private uploads, and first-login profile fields.
-4. In Supabase Authentication settings, disable public user sign-ups. The app intentionally has no self-registration flow; the staff access form only submits a request and never creates an account.
+4. In Supabase Authentication settings, disable public user sign-ups. Only workspace administrators can create accounts; staff should contact an administrator for access.
 5. Create `louispongogp@gmail.com` in Supabase Authentication, then promote that account using the Supabase SQL editor:
 
    ```sql
@@ -24,7 +24,7 @@ Responsive fault reporting and field-operations dashboard for Electricity Compan
    ```
 
 6. Deploy the secure account function with `supabase functions deploy account-management`. It verifies the caller's administrator role server-side and uses the Supabase service-role key only inside the Edge Function. Never put that key in frontend environment variables.
-7. Administrators can create accounts from **Users & roles** or from an access request. The username is the user's work email; the administrator sets the initial password. Users must change it and complete their staff profile at first sign-in. Share initial passwords through a secure channel.
+7. Administrators create accounts from **Users & roles**. The username is the user's work email; the administrator sets the initial password. Users must change it and complete their staff profile at first sign-in. Share initial passwords through a secure channel.
 8. Link technician accounts to seeded technician rows through the Supabase SQL editor when needed:
 
    ```sql
@@ -37,7 +37,7 @@ Responsive fault reporting and field-operations dashboard for Electricity Compan
 10. To enable Microsoft sign-in, configure the Azure provider in Supabase Authentication and add the Supabase callback URL to the Microsoft app registration. Microsoft OAuth uses Supabase's `azure` provider.
 11. The sign-in page sends password reset links through Supabase Auth email. Configure custom SMTP in Supabase for reliable delivery; check spam folders and Auth email logs when messages do not arrive.
 
-Staff can use **Request access** on the sign-in page to submit their staff ID, district, phone, designation, and work email. Administrators can create the account directly from the request; this links the user to the request and records the review in the audit log.
+The sign-in page does not accept access requests or create accounts. Existing access-request records are retained in the database, but the app no longer displays or processes them.
 District selections include Regional Office, Koforidua, Tafo, Asesewa, Suhum, Nkawkaw, Mpraeso, Donkorkrom, New Abirem, Kade, Akwatia, Asamakese, and Akim Oda.
 
 Restart Vite after changing `.env.local`. RLS ensures customers can see their own tickets, technicians can access assigned jobs, and supervisors/administrators can manage the wider workspace. Status changes, assignment events, ticket creation, role changes, account provisioning, and access-request reviews are audited.
