@@ -25,6 +25,7 @@ export interface Ticket {
   latitude: number;
   longitude: number;
   transformer?: string;
+  feeder?: string;
   notes?: string;
   materialsUsed?: string;
   resolution?: string;

@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bell, BriefcaseBusiness,
   CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList,
-  Clock3, Download, FileText, Filter, Gauge, Headphones, MapPin, Menu, MoreHorizontal,
+  Download, FileText, Filter, Gauge, Headphones, MapPin, Menu, MoreHorizontal,
   Plus, Search, Settings, ShieldCheck, Siren, SlidersHorizontal, Sparkles, Users, X, Zap,
   Map as MapIcon, Building2, BarChart3, LogOut, LockKeyhole, Eye, EyeOff, Camera, LocateFixed,
-  Paperclip, CheckCircle2, RefreshCw, Archive, ArchiveRestore, Pencil, Save,
+  Paperclip, CheckCircle2, RefreshCw, Archive, ArchiveRestore, Pencil, Save, Trash2,
 } from 'lucide-react';
 import {
   Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -20,6 +20,10 @@ type NotificationItem = { id: string; title: string; message: string; created_at
 type UserProfile = { full_name: string; email: string; phone: string; staff_id: string; district_name: string; designation: string };
 type ManagedAccountForm = UserProfile & { password: string; role: string };
 type ProfileStatus = 'loading' | 'ready' | 'required' | 'error';
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+};
 type TicketRow = Record<string, unknown> & {
   id: string;
   ticket_code: string;
@@ -43,6 +47,20 @@ type TicketRow = Record<string, unknown> & {
   service_area?: { name?: string } | null;
   technician?: { full_name?: string } | null;
   transformer?: { asset_code?: string } | null;
+  feeder?: { name?: string } | null;
+};
+type TechnicianOption = { id: string; fullName: string; teamId: string | null };
+type FeederOption = { id: string; name: string };
+type AttachmentUploadResult = { uploaded: number; failedFiles: File[]; issues: string[] };
+type TechnicianDirectoryEntry = {
+  id: string;
+  userId: string | null;
+  fullName: string;
+  email: string | null;
+  phone: string | null;
+  districtName: string | null;
+  isActive: boolean;
+  pendingJobs: number | null;
 };
 type TicketEdit = Pick<Ticket, 'category' | 'description' | 'location' | 'area' | 'reporter'> & {
   reporterPhone: string;
@@ -83,9 +101,21 @@ const statusColors: Record<string, string> = {
   New: 'green', Acknowledged: 'amber', Assigned: 'violet', 'In Progress': 'amber',
   'Awaiting Materials': 'amber', Resolved: 'green', Verified: 'green', Closed: 'gray', Reopened: 'red',
 };
+const allowedTicketTransitions: Record<TicketStatus, TicketStatus[]> = {
+  New: ['Acknowledged'],
+  Acknowledged: ['Assigned'],
+  Assigned: ['In Progress'],
+  'In Progress': ['Awaiting Materials', 'Resolved'],
+  'Awaiting Materials': ['In Progress', 'Resolved'],
+  Resolved: ['Verified'],
+  Verified: ['Closed'],
+  Closed: ['Reopened'],
+  Reopened: ['Assigned'],
+};
 const priorityColors: Record<string, string> = {
   Critical: '#ed5b5b', High: '#ed9b47', Medium: '#e5c34e', Low: '#41b88a',
 };
+const maxCompressedImageBytes = 500 * 1024;
 
 function BrandContent() {
   return (
@@ -93,6 +123,60 @@ function BrandContent() {
       <img className="brand-logo" src="/ecg-logo.jpg" alt="" />
       <span>Eastern Operation FaultHub</span>
     </>
+  );
+}
+
+function PwaInstallCard() {
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [installed, setInstalled] = useState(false);
+  const [installError, setInstallError] = useState('');
+
+  useEffect(() => {
+    const handleInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as BeforeInstallPromptEvent);
+    };
+    const handleInstalled = () => {
+      setInstalled(true);
+      setInstallPrompt(null);
+    };
+
+    setInstalled(window.matchMedia('(display-mode: standalone)').matches);
+    window.addEventListener('beforeinstallprompt', handleInstallPrompt);
+    window.addEventListener('appinstalled', handleInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleInstallPrompt);
+      window.removeEventListener('appinstalled', handleInstalled);
+    };
+  }, []);
+
+  const installApp = async () => {
+    if (!installPrompt) return;
+    try {
+      await installPrompt.prompt();
+      const { outcome } = await installPrompt.userChoice;
+      setInstallPrompt(null);
+      if (outcome === 'accepted') setInstalled(true);
+    } catch (error) {
+      console.error('Unable to start FaultHub installation.', error);
+      setInstallError('Unable to start installation. Use your browser menu to install the app.');
+    }
+  };
+
+  return (
+    <div className="pwa-install-card">
+      <Download size={18} />
+      <div>
+        <strong>Install Eastern Operation FaultHub</strong>
+        <span>Add the app to your device for quick access. Ticket data still requires an internet connection.</span>
+        {installError && <span className="pwa-install-error" role="alert">{installError}</span>}
+      </div>
+      {installed
+        ? <span className="pwa-installed">Installed</span>
+        : installPrompt
+          ? <button className="button button-outline" onClick={() => { void installApp(); }}>Install app</button>
+          : <span className="pwa-install-hint">Use your browser menu to install</span>}
+    </div>
   );
 }
 
@@ -112,6 +196,7 @@ function mapRow(row: TicketRow): Ticket {
     archivedAt: row.archived_at || undefined,
     technician: row.technician?.full_name || 'Unassigned',
     transformer: row.transformer?.asset_code || undefined,
+    feeder: row.feeder?.name || undefined,
     time: new Date(row.created_at).toLocaleString(),
     latitude: row.latitude ?? 5.59,
     longitude: row.longitude ?? -0.19,
@@ -120,6 +205,134 @@ function mapRow(row: TicketRow): Ticket {
     resolution: row.resolution || '',
     resolvedAt: row.resolved_at || undefined,
   };
+}
+
+async function compressPhoto(file: File): Promise<File> {
+  if (!file.type.startsWith('image/') || file.size <= maxCompressedImageBytes) return file;
+  let source: CanvasImageSource;
+  let imageWidth: number;
+  let imageHeight: number;
+  let releaseSource = () => {};
+  try {
+    if (typeof createImageBitmap === 'function') {
+      const bitmap = await createImageBitmap(file);
+      source = bitmap;
+      imageWidth = bitmap.width;
+      imageHeight = bitmap.height;
+      releaseSource = () => bitmap.close();
+    } else {
+      throw new Error('ImageBitmap is unavailable.');
+    }
+  } catch {
+    const objectUrl = URL.createObjectURL(file);
+    const image = new Image();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve();
+        image.onerror = () => reject(new Error('The image could not be decoded.'));
+        image.src = objectUrl;
+      });
+      source = image;
+      imageWidth = image.naturalWidth;
+      imageHeight = image.naturalHeight;
+      releaseSource = () => URL.revokeObjectURL(objectUrl);
+    } catch {
+      URL.revokeObjectURL(objectUrl);
+      throw new Error('This photo format cannot be compressed here. Try a JPEG/PNG image or take a new photo.');
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d');
+  if (!context) {
+    releaseSource();
+    throw new Error('Unable to prepare the photo for compression.');
+  }
+
+  try {
+    let maxDimension = 2048;
+    for (let dimensionAttempt = 0; dimensionAttempt < 12; dimensionAttempt += 1) {
+      const scale = Math.min(1, maxDimension / Math.max(imageWidth, imageHeight));
+      canvas.width = Math.max(1, Math.round(imageWidth * scale));
+      canvas.height = Math.max(1, Math.round(imageHeight * scale));
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(source, 0, 0, canvas.width, canvas.height);
+
+      for (const quality of [0.85, 0.75, 0.65, 0.55, 0.45]) {
+        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+        if (!blob) throw new Error('Unable to encode the compressed photo.');
+        if (blob.size <= maxCompressedImageBytes) {
+          const baseName = file.name.replace(/\.[^.]+$/, '') || 'photo';
+          return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg', lastModified: file.lastModified });
+        }
+      }
+      maxDimension *= 0.8;
+    }
+  } finally {
+    releaseSource();
+  }
+  throw new Error('This photo could not be compressed below 500 KB. Choose a smaller image.');
+}
+
+async function prepareMediaFiles(files: File[]): Promise<{ files: File[]; errors: string[] }> {
+  const prepared: File[] = [];
+  const errors: string[] = [];
+  for (const file of files) {
+    try {
+      prepared.push(await compressPhoto(file));
+    } catch (error) {
+      errors.push(`${file.name}: ${error instanceof Error ? error.message : 'Photo compression failed.'}`);
+    }
+  }
+  return { files: prepared, errors };
+}
+
+async function uploadTicketAttachments(ticketId: string, userId: string, files: File[]): Promise<AttachmentUploadResult> {
+  if (!supabase) {
+    return { uploaded: 0, failedFiles: files, issues: ['Connect Supabase to upload attachments.'] };
+  }
+  let uploaded = 0;
+  const failedFiles: File[] = [];
+  const issues: string[] = [];
+  for (const source of files) {
+    let file: File;
+    try {
+      file = await compressPhoto(source);
+    } catch (error) {
+      failedFiles.push(source);
+      issues.push(`${source.name}: ${error instanceof Error ? error.message : 'Photo compression failed.'}`);
+      continue;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      failedFiles.push(source);
+      issues.push(`${source.name}: Files must be 20 MB or smaller.`);
+      continue;
+    }
+    const path = `${userId}/${ticketId}/${Date.now()}-${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const { error: uploadError } = await supabase.storage.from('ticket-attachments').upload(path, file, { contentType: file.type, upsert: false });
+    if (uploadError) {
+      failedFiles.push(source);
+      issues.push(`${file.name}: ${uploadError.message}`);
+      continue;
+    }
+    const { error: attachmentError } = await supabase.from('ticket_attachments').insert({
+      ticket_id: ticketId,
+      storage_path: path,
+      file_name: file.name,
+      mime_type: file.type,
+      file_size: file.size,
+      uploaded_by: userId,
+    });
+    if (attachmentError) {
+      const { error: cleanupError } = await supabase.storage.from('ticket-attachments').remove([path]);
+      failedFiles.push(source);
+      issues.push(`${file.name} could not be linked: ${attachmentError.message}${cleanupError ? ` Storage cleanup also failed: ${cleanupError.message}` : ''}`);
+      continue;
+    }
+    uploaded += 1;
+  }
+  return { uploaded, failedFiles, issues };
 }
 
 async function getFunctionErrorMessage(error: { message: string; context?: unknown }): Promise<string> {
@@ -191,7 +404,7 @@ function App() {
         const pageSize = 500;
         for (let offset = 0; ; offset += pageSize) {
           const { data, error } = await client.from('tickets')
-            .select('id,ticket_code,reporter_name,description,address,district_name,latitude,longitude,priority,status,created_at,resolved_at,technician_notes,materials_used,resolution,archived_at,category:fault_categories(name),service_area:service_areas(name),technician:technicians(full_name),transformer:transformers(asset_code)')
+            .select('id,ticket_code,reporter_name,description,address,district_name,latitude,longitude,priority,status,created_at,resolved_at,technician_notes,materials_used,resolution,archived_at,category:fault_categories(name),service_area:service_areas(name),technician:technicians(full_name),transformer:transformers(asset_code),feeder:feeders(name)')
             .order('created_at', { ascending: false })
             .order('id', { ascending: true })
             .range(offset, offset + pageSize - 1);
@@ -202,7 +415,7 @@ function App() {
         }
       };
       const profileResult = await client.from('profiles')
-        .select('full_name,email,phone,staff_id,district_name,designation,must_complete_registration,roles(name)')
+        .select('full_name,email,phone,staff_id,district_name,designation,must_complete_registration,is_active,roles(name)')
         .eq('id', session.user.id)
         .single();
       if (!active) return;
@@ -210,6 +423,14 @@ function App() {
         setProfileError(`Unable to verify your account setup: ${profileResult.error.message}`);
         setProfileStatus('error');
       } else {
+        if (!profileResult.data.is_active) {
+          const disabledMessage = 'This account is disabled. Contact an administrator for access.';
+          setProfileError(disabledMessage);
+          setLoadError(disabledMessage);
+          setProfileStatus('error');
+          await client.auth.signOut();
+          return;
+        }
         const role = (profileResult.data.roles as { name?: string } | null)?.name;
         if (role) setUserRole(role);
         const profile = profileResult.data;
@@ -241,7 +462,7 @@ function App() {
 
   const activeTickets = useMemo(() => tickets.filter((ticket) => !ticket.archivedAt), [tickets]);
   const filteredTickets = useMemo(() => tickets.filter((ticket) => {
-    const matchesQuery = [ticket.id, ticket.category, ticket.location, ticket.reporter, ticket.technician, ticket.area, ticket.transformer]
+    const matchesQuery = [ticket.id, ticket.category, ticket.location, ticket.reporter, ticket.technician, ticket.area, ticket.transformer, ticket.feeder]
       .some((value) => value?.toLowerCase().includes(query.toLowerCase()));
     const matchesArchive = filter === 'Archived' ? Boolean(ticket.archivedAt) : !ticket.archivedAt;
     const matchesStatus = filter === 'All status' || filter === 'Archived' || ticket.status === filter;
@@ -282,7 +503,42 @@ function App() {
     }
     setTickets((current) => current.map((item) => item.id === ticket.id ? { ...item, status: nextStatus } : item));
     setSelectedTicket({ ...ticket, status: nextStatus });
-    notify(`${ticket.id} moved to ${nextStatus}`);
+    notify(nextStatus === 'Closed' ? `${ticket.id} closed` : `${ticket.id} moved to ${nextStatus}`);
+  };
+  const bulkUpdateTickets = async (selected: Ticket[], nextStatus: TicketStatus): Promise<boolean> => {
+    if (!['administrator', 'supervisor'].includes(userRole)) {
+      notify('Only administrators and supervisors can bulk update ticket statuses.');
+      return false;
+    }
+    if (selected.length === 0 || selected.some((ticket) => ticket.archivedAt || !allowedTicketTransitions[ticket.status].includes(nextStatus))) {
+      notify('Choose active tickets that can all move to the selected status.');
+      return false;
+    }
+    if (supabase && session) {
+      const { data: rows, error: lookupError } = await supabase.from('tickets')
+        .select('id,ticket_code')
+        .in('ticket_code', selected.map((ticket) => ticket.id))
+        .is('archived_at', null);
+      if (lookupError) { notify(`Unable to load selected tickets: ${lookupError.message}`); return false; }
+      if (!rows || rows.length !== selected.length) {
+        notify('Some selected tickets are no longer available. Refresh the list and try again.');
+        return false;
+      }
+      const { data: updatedRows, error: updateError } = await supabase.from('tickets')
+        .update({ status: nextStatus })
+        .in('id', rows.map((row) => row.id))
+        .select('ticket_code');
+      if (updateError) { notify(`Unable to bulk update tickets: ${updateError.message}`); return false; }
+      if (!updatedRows || updatedRows.length !== selected.length) {
+        notify('Not all selected tickets were updated. Refresh the list to verify their status.');
+        return false;
+      }
+    }
+    const selectedIds = new Set(selected.map((ticket) => ticket.id));
+    setTickets((current) => current.map((ticket) => selectedIds.has(ticket.id) ? { ...ticket, status: nextStatus } : ticket));
+    setSelectedTicket((current) => current && selectedIds.has(current.id) ? { ...current, status: nextStatus } : current);
+    notify(`${selected.length} ticket${selected.length === 1 ? '' : 's'} moved to ${nextStatus}.`);
+    return true;
   };
   const assignTicket = async (ticket: Ticket, technicianName: string) => {
     let nextStatus = ticket.status;
@@ -291,7 +547,7 @@ function App() {
       let technicianId: string | null = null;
       let teamId: string | null = null;
       if (technicianName !== 'Unassigned') {
-        const { data: technician, error } = await supabase.from('technicians').select('id,team_id').eq('full_name', technicianName).single();
+        const { data: technician, error } = await supabase.from('technicians').select('id,team_id').eq('full_name', technicianName).eq('is_active', true).single();
         if (error) { notify(`Unable to load technician: ${error.message}`); return; }
         technicianId = technician.id;
         teamId = technician.team_id;
@@ -333,6 +589,14 @@ function App() {
     setTickets((current) => current.map((item) => item.id === ticket.id ? updated : item));
     setSelectedTicket(updated);
     notify('Work details saved');
+  };
+  const attachTicketMedia = async (ticket: Ticket, files: File[]): Promise<AttachmentUploadResult> => {
+    if (!supabase || !session) {
+      return { uploaded: 0, failedFiles: files, issues: ['Connect Supabase and sign in to upload resolution photos.'] };
+    }
+    const { data: row, error } = await supabase.from('tickets').select('id').eq('ticket_code', ticket.id).single();
+    if (error) return { uploaded: 0, failedFiles: files, issues: [`Unable to load ticket for photo upload: ${error.message}`] };
+    return uploadTicketAttachments(row.id, session.user.id, files);
   };
   const changePriority = async (ticket: Ticket, priority: Priority) => {
     if (supabase && session) {
@@ -487,17 +751,17 @@ function App() {
         {loading && <div className="loading-banner"><RefreshCw size={15} className="spin" /> Connecting to Supabase…</div>}
         {!isSupabaseConfigured && <div className="demo-banner"><Sparkles size={14} /> Demo workspace <span>Connect Supabase to enable secure, persistent data.</span><button onClick={() => setPage('Settings')}>Setup <ArrowUpRight size={13} /></button></div>}
         {page === 'Overview' && <Dashboard tickets={activeTickets} role={userRole} onShowTickets={() => setPage('Tickets')} onReport={() => setShowReport(true)} onSelect={setSelectedTicket} />}
-        {page === 'Tickets' && <TicketsPage tickets={filteredTickets} query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} onReport={() => setShowReport(true)} onSelect={setSelectedTicket} role={userRole} />}
+        {page === 'Tickets' && <TicketsPage tickets={filteredTickets} query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} onReport={() => setShowReport(true)} onSelect={setSelectedTicket} onBulkUpdate={bulkUpdateTickets} role={userRole} />}
         {page === 'Live map' && <MapPage tickets={activeTickets} onSelect={setSelectedTicket} />}
-        {page === 'Technicians' && <TechniciansPage />}
+        {page === 'Technicians' && <TechniciansPage role={userRole} notify={notify} />}
         {page === 'Transformers' && <TransformersPage />}
         {page === 'Reports' && <ReportsPage tickets={activeTickets} notify={notify} />}
-        {page === 'Users' && <UsersPage role={userRole} notify={notify} />}
+        {page === 'Users' && <UsersPage role={userRole} notify={notify} currentUserId={session?.user.id || ''} />}
         {page === 'Settings' && <SettingsPage notify={notify} />}
       </main>
       <div className="mobile-bottom-nav">{visibleNavigation.slice(0, 4).map(({ name, icon: Icon }) => <button key={name} onClick={() => setPage(name)} className={page === name ? 'selected' : ''}><Icon size={18} /><span>{name === 'Overview' ? 'Home' : name === 'Live map' ? 'Map' : name}</span></button>)}<button className="mobile-report" onClick={() => setShowReport(true)}><Plus size={19} /><span>Report</span></button></div>
-      {showReport && <ReportModal tickets={activeTickets} onClose={() => setShowReport(false)} onCreated={(ticket) => setTickets((current) => [ticket, ...current])} notify={notify} session={session} />}
-      {selectedTicket && <TicketDrawer ticket={selectedTicket} role={userRole} notify={notify} onClose={() => setSelectedTicket(null)} onUpdate={updateTicket} onAssign={assignTicket} onPriorityChange={changePriority} onSaveWork={saveTicketWork} onEdit={editTicketDetails} onArchive={setTicketArchived} />}
+      {showReport && <ReportModal tickets={activeTickets} onClose={() => setShowReport(false)} onCreated={(ticket) => setTickets((current) => [ticket, ...current])} notify={notify} session={session} profile={profileDetails} canAssign={userRole === 'administrator' || userRole === 'supervisor'} />}
+      {selectedTicket && <TicketDrawer ticket={selectedTicket} role={userRole} notify={notify} onClose={() => setSelectedTicket(null)} onUpdate={updateTicket} onAssign={assignTicket} onPriorityChange={changePriority} onSaveWork={saveTicketWork} onAttachMedia={attachTicketMedia} onEdit={editTicketDetails} onArchive={setTicketArchived} />}
       {toast && <div className="toast"><CheckCircle2 size={17} />{toast}</div>}
     </div>
   );
@@ -532,9 +796,78 @@ function Dashboard({ tickets, role, onShowTickets, onReport, onSelect }: { ticke
   </div>;
 }
 
-function TicketsPage({ tickets, query, onQuery, filter, onFilter, onReport, onSelect, role }: { tickets: Ticket[]; query: string; onQuery: (value: string) => void; filter: string; onFilter: (value: string) => void; onReport: () => void; onSelect: (ticket: Ticket) => void; role: string }) {
+function TicketsPage({ tickets, query, onQuery, filter, onFilter, onReport, onSelect, onBulkUpdate, role }: {
+  tickets: Ticket[];
+  query: string;
+  onQuery: (value: string) => void;
+  filter: string;
+  onFilter: (value: string) => void;
+  onReport: () => void;
+  onSelect: (ticket: Ticket) => void;
+  onBulkUpdate: (tickets: Ticket[], status: TicketStatus) => Promise<boolean>;
+  role: string;
+}) {
   const statuses = ['All status', 'New', 'Acknowledged', 'Assigned', 'In Progress', 'Awaiting Materials', 'Resolved', 'Verified', 'Closed', ...(role === 'administrator' ? ['Archived'] : [])];
-  return <div className="page-wrap"><div className="page-heading"><div><div className="eyebrow">FAULT MANAGEMENT</div><h1>Fault tickets</h1><p>Review and manage reports from across the grid.</p></div><button className="button button-primary" onClick={onReport}><Plus size={17} /> Report a fault</button></div><section className="panel ticket-list-panel"><div className="list-toolbar"><div className="filter-search"><Search size={16} /><input value={query} onChange={(event) => onQuery(event.target.value)} placeholder="Search ticket, location or technician..." /></div><div className="filter-actions"><label className="filter-select"><Filter size={15} /><select value={filter} onChange={(event) => onFilter(event.target.value)} aria-label="Filter by status">{statuses.map((status) => <option key={status}>{status}</option>)}</select><ChevronDown size={14} /></label><button className="button button-outline compact"><SlidersHorizontal size={15} /> Filters</button><button className="icon-btn" aria-label="More filters"><MoreHorizontal size={18} /></button></div></div><div className="table-overflow"><table><thead><tr><th>TICKET</th><th>FAULT TYPE</th><th>LOCATION / AREA</th><th>PRIORITY</th><th>STATUS</th><th>ASSIGNEE</th><th>REPORTED</th><th /></tr></thead><tbody>{tickets.map((ticket) => <tr key={ticket.id} onClick={() => onSelect(ticket)}><td><span className="ticket-code">{ticket.id}</span></td><td><span className="fault-cell"><span className="fault-mini"><Zap size={13} /></span>{ticket.category}</span></td><td><span className="location-cell"><MapPin size={13} />{ticket.location}<small>{ticket.area}</small></span></td><td><PriorityBadge priority={ticket.priority} /></td><td><StatusBadge status={ticket.status} /></td><td><span className="assignee"><span className="mini-avatar">{ticket.technician.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span>{ticket.technician}</span></td><td className="muted-cell">{ticket.time}</td><td><button className="row-more" aria-label={`Open ${ticket.id}`}><ChevronRight size={15} /></button></td></tr>)}</tbody></table>{tickets.length === 0 && <div className="empty-state"><Search size={24} /><strong>No matching tickets</strong><span>Try changing your search or filters.</span></div>}</div><div className="table-footer"><span>Showing <strong>{tickets.length}</strong> tickets</span><div className="pagination"><button aria-label="Previous page"><ChevronLeft size={15} /></button><button className="current-page">1</button><button>2</button><button>3</button><span>…</span><button>12</button><button aria-label="Next page"><ChevronRight size={15} /></button></div></div></section></div>;
+  const canBulkUpdate = role === 'administrator' || role === 'supervisor';
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkStatus, setBulkStatus] = useState<TicketStatus | ''>('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  useEffect(() => {
+    setSelectedIds((current) => current.filter((id) => tickets.some((ticket) => ticket.id === id && !ticket.archivedAt)));
+    setBulkStatus('');
+  }, [tickets]);
+  const selectableTickets = tickets.filter((ticket) => !ticket.archivedAt);
+  const selectedTickets = selectableTickets.filter((ticket) => selectedIds.includes(ticket.id));
+  const availableBulkStatuses = selectedTickets.length
+    ? allowedTicketTransitions[selectedTickets[0].status].filter((status) => selectedTickets.every((ticket) => allowedTicketTransitions[ticket.status].includes(status)))
+    : [];
+  const allVisibleSelected = selectableTickets.length > 0 && selectableTickets.every((ticket) => selectedIds.includes(ticket.id));
+  const setAllVisibleSelected = (checked: boolean) => {
+    setSelectedIds(checked ? selectableTickets.map((ticket) => ticket.id) : []);
+    setBulkStatus('');
+  };
+  const toggleSelected = (ticket: Ticket, checked: boolean) => {
+    setSelectedIds((current) => checked ? [...new Set([...current, ticket.id])] : current.filter((id) => id !== ticket.id));
+    setBulkStatus('');
+  };
+  const applyBulkStatus = async () => {
+    if (!bulkStatus || selectedTickets.length === 0) return;
+    setBulkBusy(true);
+    const updated = await onBulkUpdate(selectedTickets, bulkStatus);
+    setBulkBusy(false);
+    if (updated) {
+      setSelectedIds([]);
+      setBulkStatus('');
+    }
+  };
+  return <div className="page-wrap">
+    <div className="page-heading"><div><div className="eyebrow">FAULT MANAGEMENT</div><h1>Fault tickets</h1><p>Review and manage reports from across the grid.</p></div><button className="button button-primary" onClick={onReport}><Plus size={17} /> Report a fault</button></div>
+    <section className="panel ticket-list-panel">
+      <div className="list-toolbar">
+        <div className="filter-search"><Search size={16} /><input value={query} onChange={(event) => { setSelectedIds([]); onQuery(event.target.value); }} placeholder="Search ticket, location, feeder or technician..." /></div>
+        <div className="filter-actions"><label className="filter-select"><Filter size={15} /><select value={filter} onChange={(event) => { setSelectedIds([]); onFilter(event.target.value); }} aria-label="Filter by status">{statuses.map((status) => <option key={status}>{status}</option>)}</select><ChevronDown size={14} /></label><button className="button button-outline compact"><SlidersHorizontal size={15} /> Filters</button><button className="icon-btn" aria-label="More filters"><MoreHorizontal size={18} /></button></div>
+      </div>
+      {canBulkUpdate && <div className="bulk-toolbar">
+        <span>{selectedTickets.length} selected</span>
+        <label className="bulk-status-select"><span>Move to</span><select value={bulkStatus} onChange={(event) => setBulkStatus(event.target.value as TicketStatus | '')} disabled={selectedTickets.length === 0 || availableBulkStatuses.length === 0} aria-label="Bulk status"><option value="">Choose valid status</option>{availableBulkStatuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
+        <button className="button button-primary compact" onClick={() => { void applyBulkStatus(); }} disabled={bulkBusy || !bulkStatus || selectedTickets.length === 0}>{bulkBusy ? <><RefreshCw size={13} className="spin" /> Updating…</> : 'Update selected'}</button>
+      </div>}
+      <div className="table-overflow"><table>
+        <thead><tr>{canBulkUpdate && <th className="ticket-select-cell"><input type="checkbox" checked={allVisibleSelected} onChange={(event) => setAllVisibleSelected(event.target.checked)} aria-label="Select all active visible tickets" /></th>}<th>TICKET</th><th>FAULT TYPE</th><th>LOCATION / AREA</th><th>PRIORITY</th><th>STATUS</th><th>ASSIGNEE</th><th>REPORTED</th><th /></tr></thead>
+        <tbody>{tickets.map((ticket) => <tr key={ticket.id} onClick={() => onSelect(ticket)}>
+          {canBulkUpdate && <td className="ticket-select-cell" onClick={(event) => event.stopPropagation()}><input type="checkbox" checked={selectedIds.includes(ticket.id)} disabled={Boolean(ticket.archivedAt)} onChange={(event) => toggleSelected(ticket, event.target.checked)} aria-label={`Select ${ticket.id}`} /></td>}
+          <td><span className="ticket-code">{ticket.id}</span></td>
+          <td><span className="fault-cell"><span className="fault-mini"><Zap size={13} /></span>{ticket.category}</span></td>
+          <td><span className="location-cell"><MapPin size={13} />{ticket.location}<small>{ticket.area}{ticket.feeder ? ` · Feeder: ${ticket.feeder}` : ''}</small></span></td>
+          <td><PriorityBadge priority={ticket.priority} /></td><td><StatusBadge status={ticket.status} /></td>
+          <td><span className="assignee"><span className="mini-avatar">{ticket.technician.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span>{ticket.technician}</span></td>
+          <td className="muted-cell">{ticket.time}</td><td><button className="row-more" aria-label={`Open ${ticket.id}`}><ChevronRight size={15} /></button></td>
+        </tr>)}</tbody></table>
+        {tickets.length === 0 && <div className="empty-state"><Search size={24} /><strong>No matching tickets</strong><span>Try changing your search or filters.</span></div>}
+      </div>
+      <div className="table-footer"><span>Showing <strong>{tickets.length}</strong> tickets</span><div className="pagination"><button aria-label="Previous page"><ChevronLeft size={15} /></button><button className="current-page">1</button><button>2</button><button>3</button><span>…</span><button>12</button><button aria-label="Next page"><ChevronRight size={15} /></button></div></div>
+    </section>
+  </div>;
 }
 
 function PriorityBadge({ priority }: { priority: string }) { return <span className={`priority-badge ${priority.toLowerCase()}`}><i />{priority}</span>; }
@@ -544,9 +877,187 @@ function MapPage({ tickets, onSelect }: { tickets: Ticket[]; onSelect: (ticket: 
   return <div className="page-wrap"><div className="page-heading"><div><div className="eyebrow">FIELD OPERATIONS</div><h1>Live fault map</h1><p>Geographic overview of open faults and field activity.</p></div><div className="map-legend"><span><i style={{ background: priorityColors.Critical }} />Critical</span><span><i style={{ background: priorityColors.High }} />High</span><span><i style={{ background: priorityColors.Medium }} />Medium</span><span><i style={{ background: priorityColors.Low }} />Low</span><span><i style={{ background: '#41b88a' }} />Resolved</span></div></div><section className="panel map-panel"><MapContainer center={center} zoom={12} scrollWheelZoom className="leaflet-map"><TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />{tickets.map((ticket) => <Circle key={ticket.id} center={[ticket.latitude, ticket.longitude]} radius={ticket.priority === 'Critical' ? 190 : 130} pathOptions={{ color: ticket.status === 'Resolved' ? '#41b88a' : priorityColors[ticket.priority], fillColor: ticket.status === 'Resolved' ? '#41b88a' : priorityColors[ticket.priority], fillOpacity: 0.6, weight: 1 }}><Popup><div className="map-popup"><strong>{ticket.id}</strong><span>{ticket.category} · {ticket.priority}</span><p>{ticket.location}</p><button onClick={() => onSelect(ticket)}>View ticket <ArrowUpRight size={12} /></button></div></Popup></Circle>)}</MapContainer><div className="map-floating"><span><i className="live-dot" /> Live ticket locations</span><button onClick={() => window.open(`https://www.google.com/maps/search/?api=1&query=${center[0]},${center[1]}`, '_blank', 'noopener,noreferrer')}><LocateFixed size={15} /> My location</button></div></section><div className="map-footer"><span><MapPin size={15} /> {tickets.length} reported faults across 5 service areas</span><span>Map data © OpenStreetMap contributors</span></div></div>;
 }
 
-function TechniciansPage() {
-  const people = technicians.map((name, index) => ({ name, area: ['Accra Central', 'Accra East', 'Tema West', 'Accra North', 'Accra West'][index % 5], status: ['On duty', 'On duty', 'On job', 'Off duty'][index % 4], jobs: 8 + ((index * 7) % 18), initials: name.split(' ').map((part) => part[0]).join('') }));
-  return <div className="page-wrap"><div className="page-heading"><div><div className="eyebrow">FIELD OPERATIONS</div><h1>Technicians</h1><p>Manage field teams and see who's available.</p></div><button className="button button-primary" onClick={() => window.alert('Team management is available in your Supabase workspace setup.')}><Plus size={17} /> Add technician</button></div><div className="metrics-grid team-metrics"><div className="metric-card"><div className="metric-top"><span>Active technicians</span><div className="metric-icon blue"><Users size={17} /></div></div><div className="metric-bottom"><strong>08<span className="metric-unit"> / 10</span></strong><div className="metric-foot"><span className="green-text">80% on duty</span></div></div></div><div className="metric-card"><div className="metric-top"><span>Jobs in progress</span><div className="metric-icon violet"><Activity size={17} /></div></div><div className="metric-bottom"><strong>24</strong><div className="metric-foot"><span>Across all service areas</span></div></div></div><div className="metric-card"><div className="metric-top"><span>Avg. response time</span><div className="metric-icon green"><Clock3 size={17} /></div></div><div className="metric-bottom"><strong>24<span className="metric-unit"> min</span></strong><div className="metric-foot"><span className="green-text">↓ 8 min this month</span></div></div></div><div className="metric-card"><div className="metric-top"><span>Completed today</span><div className="metric-icon amber"><Check size={17} /></div></div><div className="metric-bottom"><strong>18</strong><div className="metric-foot"><span>12 awaiting review</span></div></div></div></div><section className="panel team-panel"><div className="panel-heading"><div><h2>Field team directory</h2><p>10 technicians · 5 service areas</p></div><button className="button button-outline compact"><Filter size={14} /> Filter</button></div><div className="team-grid">{people.map((person, index) => <article className="team-card" key={person.name}><div className={`team-avatar avatar-${index % 5}`}>{person.initials}</div><div className="team-person"><strong>{person.name}</strong><span><MapPin size={12} />{person.area}</span></div><span className={`duty-status ${person.status === 'On duty' ? 'duty' : person.status === 'On job' ? 'on-job' : 'off'}`}><i />{person.status}</span><div className="team-jobs"><span>Jobs this month</span><b>{person.jobs}</b></div><div className="team-progress"><i style={{ width: `${Math.min(person.jobs * 4, 94)}%` }} /></div></article>)}</div></section></div>;
+function TechniciansPage({ role, notify }: { role: string; notify: (message: string) => void }) {
+  const [people, setPeople] = useState<TechnicianDirectoryEntry[]>(() => supabase ? [] : technicians.map((fullName, index) => ({
+    id: `demo-${index}`,
+    userId: null,
+    fullName,
+    email: null,
+    phone: null,
+    districtName: null,
+    isActive: true,
+    pendingJobs: demoTickets.filter((ticket) => ticket.technician === fullName && !['Resolved', 'Verified', 'Closed'].includes(ticket.status)).length,
+  })));
+  const [loading, setLoading] = useState(Boolean(supabase));
+  const [loadError, setLoadError] = useState('');
+  const [assignmentLoadError, setAssignmentLoadError] = useState('');
+  const [savingDistrictId, setSavingDistrictId] = useState('');
+  const [savingTechnicianStatusId, setSavingTechnicianStatusId] = useState('');
+  const [deletingTechnicianId, setDeletingTechnicianId] = useState('');
+
+  useEffect(() => {
+    const client = supabase;
+    if (!client) return;
+    let active = true;
+    const loadTechnicians = async () => {
+      const [techniciansResult, jobsResult] = await Promise.all([
+        client.from('technicians').select('id,user_id,full_name,email,phone,district_name,is_active').order('full_name'),
+        client.from('tickets')
+          .select('assigned_technician_id')
+          .in('status', ['New', 'Acknowledged', 'Assigned', 'In Progress', 'Awaiting Materials', 'Reopened'])
+          .is('archived_at', null)
+          .not('assigned_technician_id', 'is', null),
+      ]);
+      if (!active) return;
+      if (techniciansResult.error) {
+        setLoadError(`Unable to load technicians: ${techniciansResult.error.message}`);
+        setLoading(false);
+        return;
+      }
+      const jobCounts = new Map<string, number>();
+      if (!jobsResult.error) {
+        for (const ticket of jobsResult.data || []) {
+          if (ticket.assigned_technician_id) {
+            jobCounts.set(ticket.assigned_technician_id, (jobCounts.get(ticket.assigned_technician_id) || 0) + 1);
+          }
+        }
+      }
+      setPeople((techniciansResult.data || []).map((person) => ({
+        id: person.id,
+        userId: person.user_id,
+        fullName: person.full_name,
+        email: person.email,
+        phone: person.phone,
+        districtName: person.district_name,
+        isActive: person.is_active,
+        pendingJobs: jobsResult.error ? null : jobCounts.get(person.id) || 0,
+      })));
+      setLoadError('');
+      setAssignmentLoadError(jobsResult.error ? `Unable to load technician job assignments: ${jobsResult.error.message}` : '');
+      setLoading(false);
+    };
+    void loadTechnicians();
+    return () => { active = false; };
+  }, []);
+
+  const updateDistrict = async (person: TechnicianDirectoryEntry, districtName: string) => {
+    if (role !== 'administrator') return;
+    if (!districts.includes(districtName)) {
+      notify('Choose a district from the list.');
+      return;
+    }
+    if (!supabase || person.id.startsWith('demo-')) {
+      notify('Connect Supabase to save technician districts.');
+      return;
+    }
+    setSavingDistrictId(person.id);
+    const { data, error } = await supabase.from('technicians').update({ district_name: districtName })
+      .eq('id', person.id).select('id').maybeSingle();
+    if (error || !data) {
+      notify(`Unable to update technician district: ${error?.message || 'Technician record not found.'}`);
+      setSavingDistrictId('');
+      return;
+    }
+    setPeople((current) => current.map((item) => item.id === person.id ? { ...item, districtName } : item));
+    setSavingDistrictId('');
+    notify(`${person.fullName}'s district updated to ${districtName}.`);
+  };
+
+  const setTechnicianActive = async (person: TechnicianDirectoryEntry) => {
+    if (role !== 'administrator' || !supabase || person.id.startsWith('demo-')) return;
+    const isActive = !person.isActive;
+    if (!isActive && person.pendingJobs && person.pendingJobs > 0 && !window.confirm(`${person.fullName} has ${person.pendingJobs} pending ticket${person.pendingJobs === 1 ? '' : 's'} assigned. Disabling the technician will leave those tickets assigned; reassign them if needed. Continue?`)) return;
+    setSavingTechnicianStatusId(person.id);
+    const { data, error } = await supabase.functions.invoke('account-management', {
+      body: { action: 'set_technician_active', technician_id: person.id, is_active: isActive },
+    });
+    const invocationError = error ? await getFunctionErrorMessage(error) : null;
+    if (invocationError || data?.error || !data?.success) {
+      notify(`Unable to ${isActive ? 'enable' : 'disable'} technician: ${invocationError || data?.error || 'The server did not confirm the status change.'}`);
+      setSavingTechnicianStatusId('');
+      return;
+    }
+    setPeople((current) => current.map((item) => item.id === person.id ? { ...item, isActive } : item));
+    setSavingTechnicianStatusId('');
+    notify(`${person.fullName} ${isActive ? 'enabled' : 'disabled'}.${typeof data.warning === 'string' ? ` ${data.warning}` : ''}`);
+  };
+
+  const deleteTechnician = async (person: TechnicianDirectoryEntry) => {
+    if (role !== 'administrator') return;
+    if (!supabase || person.id.startsWith('demo-')) {
+      notify('Connect Supabase to delete technician records.');
+      return;
+    }
+    if (!window.confirm(`Permanently delete ${person.fullName} and their linked sign-in account? Existing tickets will be kept but unassigned. This cannot be undone.`)) return;
+
+    setDeletingTechnicianId(person.id);
+    const { data, error } = await supabase.functions.invoke('account-management', {
+      body: { action: 'delete_technician', technician_id: person.id },
+    });
+    const invocationError = error ? await getFunctionErrorMessage(error) : null;
+    if (invocationError || data?.error || !data?.success) {
+      notify(`Unable to delete technician: ${invocationError || data?.error || 'The server did not confirm the deletion.'}`);
+      setDeletingTechnicianId('');
+      return;
+    }
+    setPeople((current) => current.filter((item) => item.id !== person.id));
+    setDeletingTechnicianId('');
+    const unassignedCount = typeof data.unassignedTickets === 'number' ? data.unassignedTickets : 0;
+    const ticketText = `${unassignedCount} assigned ticket${unassignedCount === 1 ? '' : 's'} remain unassigned.`;
+    const accountText = data.accountDeleted ? 'The linked account was deleted.' : 'No linked account was found.';
+    const warning = typeof data.warning === 'string' ? ` ${data.warning}` : '';
+    notify(`${person.fullName} was deleted. ${accountText} ${ticketText}${warning}`);
+  };
+
+  const assignmentDataAvailable = !assignmentLoadError && !loadError;
+  const assignedTechnicians = people.filter((person) => person.isActive && person.pendingJobs !== null && person.pendingJobs > 0);
+  const availableTechnicians = people.filter((person) => person.isActive && person.pendingJobs === 0);
+  const inactiveTechnicians = people.filter((person) => !person.isActive);
+  const renderTechnicianRows = (rows: TechnicianDirectoryEntry[]) => rows.map((person) => (
+    <tr key={person.id}>
+      <td><span className="assignee"><span className="mini-avatar">{person.fullName.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span>{person.fullName}</span></td>
+      <td>{person.email || '—'}</td>
+      <td className="muted-cell">{person.phone || '—'}</td>
+      <td><select className="technician-district-select" value={person.districtName || ''} disabled={role !== 'administrator' || savingDistrictId === person.id || !supabase} onChange={(event) => { void updateDistrict(person, event.target.value); }} aria-label={`District for ${person.fullName}`}><option value="" disabled>Select a district</option>{districts.map((district) => <option key={district} value={district}>{district}</option>)}</select></td>
+      <td>{person.pendingJobs === null ? 'Unavailable' : <span className={person.pendingJobs > 0 ? 'pending-job-count' : 'muted-cell'}>{person.pendingJobs}</span>}</td>
+      <td><span className={`status-badge ${person.isActive ? 'green' : 'gray'}`}><i />{person.isActive ? 'Active' : 'Inactive'}</span></td>
+      {role === 'administrator' && <td><div className="technician-actions">
+        <button className="button button-outline compact" disabled={savingTechnicianStatusId === person.id || !supabase} onClick={() => { void setTechnicianActive(person); }}>{savingTechnicianStatusId === person.id ? <><RefreshCw size={13} className="spin" /> Saving…</> : person.isActive ? 'Disable' : 'Enable'}</button>
+        <button className="button button-outline compact technician-delete" disabled={deletingTechnicianId === person.id || !supabase} onClick={() => { void deleteTechnician(person); }}>{deletingTechnicianId === person.id ? <><RefreshCw size={13} className="spin" /> Deleting…</> : <><Trash2 size={13} /> Delete</>}</button>
+      </div></td>}
+    </tr>
+  ));
+  return <div className="page-wrap">
+    <div className="page-heading"><div><div className="eyebrow">FIELD OPERATIONS</div><h1>Technicians</h1><p>Manage technician accounts and district assignments.</p></div></div>
+    {!supabase && <div className="error-banner"><AlertTriangle size={15} />Connect Supabase to manage saved technician records.</div>}
+    <div className="metrics-grid team-metrics">
+      <div className="metric-card"><div className="metric-top"><span>Technicians</span><div className="metric-icon blue"><Users size={17} /></div></div><div className="metric-bottom"><strong>{people.length}</strong><div className="metric-foot"><span>In the directory</span></div></div></div>
+      <div className="metric-card"><div className="metric-top"><span>With pending jobs</span><div className="metric-icon amber"><Activity size={17} /></div></div><div className="metric-bottom"><strong>{assignmentDataAvailable ? assignedTechnicians.length : '—'}</strong><div className="metric-foot"><span>Active assigned work</span></div></div></div>
+      <div className="metric-card"><div className="metric-top"><span>Available</span><div className="metric-icon green"><Check size={17} /></div></div><div className="metric-bottom"><strong>{assignmentDataAvailable ? availableTechnicians.length : '—'}</strong><div className="metric-foot"><span>Active with no pending jobs</span></div></div></div>
+    </div>
+    <section className="panel team-panel">
+      <div className="panel-heading"><div><h2>Technician directory</h2><p>{people.length} technician records</p></div></div>
+      {loadError && <div className="error-banner"><AlertTriangle size={15} />{loadError}</div>}
+      {assignmentLoadError && <div className="error-banner"><AlertTriangle size={15} />{assignmentLoadError}</div>}
+      {loading ? <div className="empty-state"><RefreshCw size={22} className="spin" /><span>Loading technicians…</span></div> : <div className="table-overflow"><table><thead><tr><th>TECHNICIAN</th><th>EMAIL</th><th>PHONE</th><th>DISTRICT</th><th>PENDING JOBS</th><th>STATUS</th>{role === 'administrator' && <th>ACTIONS</th>}</tr></thead><tbody>
+        {assignmentDataAvailable ? <>
+          <tr className="technician-group-row"><td colSpan={role === 'administrator' ? 7 : 6}>With pending jobs ({assignedTechnicians.length})</td></tr>
+          {renderTechnicianRows(assignedTechnicians)}
+          {assignedTechnicians.length === 0 && <tr className="technician-empty-row"><td colSpan={role === 'administrator' ? 7 : 6}>No technicians currently have pending jobs.</td></tr>}
+          <tr className="technician-group-row"><td colSpan={role === 'administrator' ? 7 : 6}>Available ({availableTechnicians.length})</td></tr>
+          {renderTechnicianRows(availableTechnicians)}
+          {availableTechnicians.length === 0 && <tr className="technician-empty-row"><td colSpan={role === 'administrator' ? 7 : 6}>No available technicians.</td></tr>}
+          {inactiveTechnicians.length > 0 && <>
+            <tr className="technician-group-row"><td colSpan={role === 'administrator' ? 7 : 6}>Inactive ({inactiveTechnicians.length})</td></tr>
+            {renderTechnicianRows(inactiveTechnicians)}
+          </>}
+        </> : <>
+          <tr className="technician-group-row"><td colSpan={role === 'administrator' ? 7 : 6}>{loadError ? 'Technician data unavailable' : 'Assignment status unavailable'}</td></tr>
+          {renderTechnicianRows(people)}
+        </>}
+      </tbody></table>{people.length === 0 && !loadError && <div className="empty-state"><Users size={24} /><strong>No technicians found</strong><span>Create a technician account from Users & roles to add one.</span></div>}</div>}
+    </section>
+  </div>;
 }
 
 function TransformersPage() {
@@ -592,8 +1103,8 @@ function ReportsPage({ tickets, notify }: { tickets: Ticket[]; notify: (message:
   return <div className="page-wrap"><div className="page-heading"><div><div className="eyebrow">INSIGHTS & EXPORTS</div><h1>Reports</h1><p>Turn field activity into actionable insights.</p></div><div className="heading-actions"><button className="button button-outline" onClick={exportPdf}><FileText size={15} /> Print / Save PDF</button><button className="button button-primary" onClick={exportCsv}><Download size={16} /> Export all tickets</button></div></div><div className="report-stats"><div className="report-stat"><span>Total tickets</span><strong>{tickets.length.toLocaleString()}</strong><small>In current dataset</small></div><div className="report-stat"><span>Resolved this month</span><strong>186</strong><small className="green-text">↑ 12% vs. last month</small></div><div className="report-stat"><span>Average resolution</span><strong>4.2 <i>hrs</i></strong><small className="green-text">↓ 18 min this month</small></div><div className="report-stat"><span>Overdue tickets</span><strong className="red-text">07</strong><small>Across 3 service areas</small></div></div><div className="report-heading"><div><h2>Ready-to-use reports</h2><p>Download or share a report with your team.</p></div><button className="select-button">Last 30 days <ChevronDown size={14} /></button></div><div className="reports-grid">{reports.map(({ icon: Icon, title, desc, tag }) => <article className="report-card" key={title}><div className="report-card-top"><div className="report-icon"><Icon size={18} /></div><span>{tag}</span></div><h3>{title}</h3><p>{desc}</p><button onClick={exportCsv}>Generate report <ArrowUpRight size={14} /></button></article>)}</div><div className="export-note"><FileText size={17} /><div><strong>Printable PDF export</strong><span>Use Print / Save PDF to create a clean, printable ticket report from your current data.</span></div><button onClick={exportPdf}>Print report <ArrowUpRight size={13} /></button></div></div>;
 }
 
-function UsersPage({ role, notify }: { role: string; notify: (message: string) => void }) {
-  const [users, setUsers] = useState<{ id: string; name: string; email: string; phone: string | null; role: string }[]>([]);
+function UsersPage({ role, notify, currentUserId }: { role: string; notify: (message: string) => void; currentUserId: string }) {
+  const [users, setUsers] = useState<{ id: string; name: string; email: string; phone: string | null; role: string; isActive: boolean }[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(isSupabaseConfigured);
   const [loadError, setLoadError] = useState('');
   const [query, setQuery] = useState('');
@@ -607,16 +1118,16 @@ function UsersPage({ role, notify }: { role: string; notify: (message: string) =
   useEffect(() => {
     if (!supabase) {
       setUsers([
-        { id: 'demo-1', name: 'Adwoa K.', email: 'adwoa@example.utility', phone: null, role: 'administrator' },
-        ...technicians.slice(0, 4).map((name, index) => ({ id: `demo-${index + 2}`, name, email: `${name.toLowerCase().replace(' ', '.')}@example.utility`, phone: null, role: 'technician' })),
-        { id: 'demo-6', name: 'Kwame Asante', email: 'kwame@example.com', phone: null, role: 'customer' },
+        { id: 'demo-1', name: 'Adwoa K.', email: 'adwoa@example.utility', phone: null, role: 'administrator', isActive: true },
+        ...technicians.slice(0, 4).map((name, index) => ({ id: `demo-${index + 2}`, name, email: `${name.toLowerCase().replace(' ', '.')}@example.utility`, phone: null, role: 'technician', isActive: true })),
+        { id: 'demo-6', name: 'Kwame Asante', email: 'kwame@example.com', phone: null, role: 'customer', isActive: true },
       ]);
       return;
     }
     const client = supabase;
     let active = true;
     const loadAdministration = async () => {
-      const profilesResult = await client.from('profiles').select('id,full_name,email,phone,roles(name)').order('full_name');
+      const profilesResult = await client.from('profiles').select('id,full_name,email,phone,is_active,roles(name)').order('full_name');
       if (!active) return;
       if (profilesResult.error) setLoadError(`Unable to load users: ${profilesResult.error.message}`);
       else if (profilesResult.data) setUsers(profilesResult.data.map((profile) => ({
@@ -625,6 +1136,7 @@ function UsersPage({ role, notify }: { role: string; notify: (message: string) =
         email: profile.email,
         phone: profile.phone,
         role: (profile.roles as { name?: string } | null)?.name || 'customer',
+        isActive: profile.is_active,
       })));
       setLoadingUsers(false);
     };
@@ -633,13 +1145,35 @@ function UsersPage({ role, notify }: { role: string; notify: (message: string) =
   }, [role]);
   const changeRole = async (id: string, nextRole: string) => {
     if (supabase && !id.startsWith('demo-')) {
-      const { data: roleRow, error: roleError } = await supabase.from('roles').select('id').eq('name', nextRole).single();
-      if (roleError) { notify(`Unable to load role: ${roleError.message}`); return; }
-      const { error } = await supabase.from('profiles').update({ role_id: roleRow.id }).eq('id', id);
-      if (error) { notify(`Unable to update user role: ${error.message}`); return; }
+      const { data, error } = await supabase.functions.invoke('account-management', {
+        body: { action: 'set_user_role', user_id: id, role: nextRole },
+      });
+      const invocationError = error ? await getFunctionErrorMessage(error) : null;
+      if (invocationError || data?.error || !data?.success) {
+        notify(`Unable to update user role: ${invocationError || data?.error || 'The server did not confirm the role change.'}`);
+        return;
+      }
     }
     setUsers((current) => current.map((user) => user.id === id ? { ...user, role: nextRole } : user));
-    notify('User role updated');
+    notify('User role updated.');
+  };
+  const setUserActive = async (user: (typeof users)[number]) => {
+    if (role !== 'administrator' || !supabase || user.id.startsWith('demo-')) return;
+    if (user.id === currentUserId) {
+      notify('You cannot disable your own account.');
+      return;
+    }
+    const isActive = !user.isActive;
+    const { data, error } = await supabase.functions.invoke('account-management', {
+      body: { action: 'set_user_active', user_id: user.id, is_active: isActive },
+    });
+    const invocationError = error ? await getFunctionErrorMessage(error) : null;
+    if (invocationError || data?.error || !data?.success) {
+      notify(`Unable to ${isActive ? 'enable' : 'disable'} account: ${invocationError || data?.error || 'The server did not confirm the status change.'}`);
+      return;
+    }
+    setUsers((current) => current.map((item) => item.id === user.id ? { ...item, isActive } : item));
+    notify(`${user.name} ${isActive ? 'enabled' : 'disabled'}.${typeof data.warning === 'string' ? ` ${data.warning}` : ''}`);
   };
   const visibleUsers = users.filter((user) => [user.name, user.email, user.role].some((value) => value.toLowerCase().includes(query.toLowerCase())));
   const openAccountForm = () => {
@@ -688,6 +1222,7 @@ function UsersPage({ role, notify }: { role: string; notify: (message: string) =
       email: accountForm.email,
       phone: accountForm.phone,
       role: accountForm.role,
+      isActive: true,
     }]);
     setCreatingAccount(false);
     setCreateAccountOpen(false);
@@ -696,11 +1231,11 @@ function UsersPage({ role, notify }: { role: string; notify: (message: string) =
   };
   return <div className="page-wrap">
     <div className="page-heading"><div><div className="eyebrow">ACCESS CONTROL</div><h1>Users & roles</h1><p>Manage team members and system access.</p></div>{role === 'administrator' && <button className="button button-primary" onClick={() => openAccountForm()}><Plus size={17} /> Create user account</button>}</div>
-    <div className="role-cards">{[['Administrator', 'Full access to system settings, users, and all operational data.', 'dark'], ['Supervisor', 'Assign faults, monitor performance, and approve completed work.', 'purple'], ['Field technician', 'View assigned jobs and update field work progress.', 'blue'], ['Customer / reporter', 'Submit faults and track their own reports.', 'gray']].map(([roleName, desc, color]) => <div className={`role-card ${color}`} key={roleName}><div className="role-card-head"><ShieldCheck size={19} /><span>{users.filter((user) => user.role === roleName.toLowerCase().replace('field ', '').replace('customer / reporter', 'customer')).length} USERS</span></div><h3>{roleName}</h3><p>{desc}</p></div>)}</div>
+    <div className="role-cards">{[['Administrator', 'Full access to system settings, users, and all operational data.', 'dark'], ['Supervisor', 'Assign faults, monitor performance, and approve completed work.', 'purple'], ['Technician', 'View assigned faults and own reports on the live map, report new faults, resolve assigned jobs, and close verified faults they can access.', 'blue'], ['Customer / reporter', 'Submit and track their own reports, and close them after verification.', 'gray']].map(([roleName, desc, color]) => <div className={`role-card ${color}`} key={roleName}><div className="role-card-head"><ShieldCheck size={19} /><span>{users.filter((user) => user.role === roleName.toLowerCase().replace('field ', '').replace('customer / reporter', 'customer')).length} USERS</span></div><h3>{roleName}</h3><p>{desc}</p></div>)}</div>
     <section className="panel user-panel">
-      <div className="panel-heading"><div><h2>Team members</h2><p>{users.length} accounts · Role changes are recorded and permission-checked.</p></div><label className="user-search"><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search users" /></label></div>
+      <div className="panel-heading"><div><h2>All user accounts</h2><p>{users.length} accounts · Every administrator can view users, assign roles, and manage access.</p></div><label className="user-search"><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search users" /></label></div>
       {loadError && <div className="error-banner"><AlertTriangle size={15} />{loadError}</div>}
-      {loadingUsers ? <div className="empty-state"><RefreshCw size={22} className="spin" /><span>Loading users…</span></div> : <div className="table-overflow"><table><thead><tr><th>USER</th><th>EMAIL</th><th>PHONE</th><th>ROLE</th></tr></thead><tbody>{visibleUsers.map((user) => <tr key={user.id}><td><span className="assignee"><span className="mini-avatar">{user.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span>{user.name}</span></td><td>{user.email}</td><td className="muted-cell">{user.phone || '—'}</td><td><select className="role-select" value={user.role} disabled={role !== 'administrator'} onChange={(event) => { void changeRole(user.id, event.target.value); }} aria-label={`Role for ${user.name}`}>{roleOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></td></tr>)}</tbody></table>{visibleUsers.length === 0 && <div className="empty-state"><Users size={24} /><strong>No matching users</strong><span>Try a different search.</span></div>}</div>}
+      {loadingUsers ? <div className="empty-state"><RefreshCw size={22} className="spin" /><span>Loading users…</span></div> : <div className="table-overflow"><table><thead><tr><th>USER</th><th>EMAIL</th><th>PHONE</th><th>ROLE</th><th>ACCESS</th>{role === 'administrator' && <th>ACTIONS</th>}</tr></thead><tbody>{visibleUsers.map((user) => <tr key={user.id}><td><span className="assignee"><span className="mini-avatar">{user.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span>{user.name}</span></td><td>{user.email}</td><td className="muted-cell">{user.phone || '—'}</td><td><select className="role-select" value={user.role} disabled={role !== 'administrator' || user.id === currentUserId} onChange={(event) => { void changeRole(user.id, event.target.value); }} aria-label={`Role for ${user.name}`}>{roleOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></td><td><span className={`status-badge ${user.isActive ? 'green' : 'gray'}`}><i />{user.isActive ? 'Enabled' : 'Disabled'}</span></td>{role === 'administrator' && <td><button className={`button button-outline compact ${user.isActive ? 'user-disable-button' : ''}`} disabled={user.id === currentUserId || !supabase || user.id.startsWith('demo-')} onClick={() => { void setUserActive(user); }}>{user.isActive ? 'Disable' : 'Enable'}</button></td>}</tr>)}</tbody></table>{visibleUsers.length === 0 && <div className="empty-state"><Users size={24} /><strong>No matching users</strong><span>Try a different search.</span></div>}</div>}
     </section>
     {createAccountOpen && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !creatingAccount) closeAccountForm(); }}>
       <div className="report-modal account-modal" role="dialog" aria-modal="true" aria-labelledby="create-account-title">
@@ -788,6 +1323,7 @@ function SettingsPage({ notify }: { notify: (message: string) => void }) {
         <div className="settings-menu"><button className="selected"><Building2 size={16} /> General</button><button><Bell size={16} /> Notifications</button><button><ShieldCheck size={16} /> Security & access</button><button><MapPin size={16} /> Service areas</button><button><BriefcaseBusiness size={16} /> Teams & categories</button><button><Paperclip size={16} /> File storage</button></div>
         <div className="settings-content">
           <div className="settings-title"><div><h2>Workspace details</h2><p>Basic information about your utility workspace.</p></div><div className="settings-logo"><img src="/ecg-logo.jpg" alt="" /></div></div>
+          <PwaInstallCard />
           <label>Organization name<input value={settings.organizationName} onChange={(event) => updateSetting('organizationName', event.target.value)} /></label>
           <label>Support email<input type="email" value={settings.supportEmail} onChange={(event) => updateSetting('supportEmail', event.target.value)} /></label>
           <label>Default service region<select value={settings.region} onChange={(event) => updateSetting('region', event.target.value)}><option>Eastern Region</option><option>Greater Accra</option><option>Ashanti</option><option>Central</option></select></label>
@@ -822,17 +1358,26 @@ function isNearDuplicate(ticket: Ticket, category: string, description: string, 
   return (sameCategory && sameAddress) || (sameCategory && distanceKm <= 0.5) || (overlap >= 0.45 && (sameAddress || distanceKm <= 0.5));
 }
 
-function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets: Ticket[]; onClose: () => void; onCreated: (ticket: Ticket) => void; notify: (message: string) => void; session: { user: { id: string; email?: string; user_metadata?: Record<string, string> } } | null }) {
+function ReportModal({ tickets, onClose, onCreated, notify, session, profile, canAssign }: {
+  tickets: Ticket[];
+  onClose: () => void;
+  onCreated: (ticket: Ticket) => void;
+  notify: (message: string) => void;
+  session: { user: { id: string; email?: string; user_metadata?: Record<string, string> } } | null;
+  profile: UserProfile;
+  canAssign: boolean;
+}) {
   const [category, setCategory] = useState('');
   const [districtName, setDistrictName] = useState('');
   const [description, setDescription] = useState('');
   const [address, setAddress] = useState('');
-  const [contact, setContact] = useState(session?.user.user_metadata?.full_name || '');
-  const [email, setEmail] = useState(session?.user.email || '');
-  const [phone, setPhone] = useState('');
   const [latitude, setLatitude] = useState<number | null>(null);
   const [longitude, setLongitude] = useState<number | null>(null);
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [processingFiles, setProcessingFiles] = useState(false);
+  const [selectedFeederId, setSelectedFeederId] = useState('');
+  const [feederOptions, setFeederOptions] = useState<FeederOption[]>([]);
+  const [loadingFeeders, setLoadingFeeders] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [complete, setComplete] = useState<Ticket | null>(null);
   const [aiSuggestion, setAiSuggestion] = useState('');
@@ -845,7 +1390,57 @@ function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets
   const [fireOrBurning, setFireOrBurning] = useState(false);
   const [noiseOverheating, setNoiseOverheating] = useState('');
   const [phaseInfo, setPhaseInfo] = useState('');
+  const [assignedTechnicianId, setAssignedTechnicianId] = useState('');
+  const [technicianOptions, setTechnicianOptions] = useState<TechnicianOption[]>(() => supabase ? [] : technicians.map((fullName) => ({ id: fullName, fullName, teamId: null })));
+  const [loadingTechnicians, setLoadingTechnicians] = useState(false);
   const possibleDuplicates = tickets.filter((ticket) => isNearDuplicate(ticket, category, description, address, latitude, longitude)).slice(0, 3);
+  const reporterName = profile.full_name.trim() || session?.user.user_metadata?.full_name?.trim() || session?.user.email?.split('@')[0] || 'Demo Reporter';
+  const reporterEmail = profile.email.trim() || session?.user.email || '';
+  const reporterPhone = profile.phone.trim() || session?.user.user_metadata?.phone || '';
+
+  useEffect(() => {
+    const client = supabase;
+    if (!canAssign || !client) return;
+    let active = true;
+    const loadTechnicians = async () => {
+      setLoadingTechnicians(true);
+      const { data, error } = await client.from('technicians').select('id,full_name,team_id').eq('is_active', true).order('full_name');
+      if (!active) return;
+      if (error) {
+        setLoadingTechnicians(false);
+        notify(`Unable to load technicians: ${error.message}`);
+        return;
+      }
+      setTechnicianOptions(data.map((technician) => ({
+        id: technician.id,
+        fullName: technician.full_name,
+        teamId: technician.team_id,
+      })));
+      setLoadingTechnicians(false);
+    };
+    void loadTechnicians();
+    return () => { active = false; };
+  }, [canAssign, notify]);
+
+  useEffect(() => {
+    const client = supabase;
+    if (!client) return;
+    let active = true;
+    const loadFeeders = async () => {
+      setLoadingFeeders(true);
+      const { data, error } = await client.from('feeders').select('id,name').order('name');
+      if (!active) return;
+      if (error) {
+        notify(`Unable to load feeders: ${error.message}`);
+        setLoadingFeeders(false);
+        return;
+      }
+      setFeederOptions(data);
+      setLoadingFeeders(false);
+    };
+    void loadFeeders();
+    return () => { active = false; };
+  }, [notify]);
 
   const classify = () => {
     const text = `${description} ${category}`.toLowerCase();
@@ -870,14 +1465,36 @@ function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets
     );
   };
 
+  const addFiles = async (incoming: File[]) => {
+    const uniqueFiles = incoming.filter((candidate) => !files.some((file) => file.name === candidate.name && file.size === candidate.size && file.lastModified === candidate.lastModified));
+    const availableSlots = Math.max(0, 5 - files.length);
+    if (uniqueFiles.length > availableSlots) notify('You can attach up to 5 photos or videos per report.');
+    const selectedFiles = uniqueFiles.slice(0, availableSlots);
+    if (selectedFiles.length === 0) return;
+    setProcessingFiles(true);
+    const result = await prepareMediaFiles(selectedFiles);
+    setFiles((current) => [...current, ...result.files].slice(0, 5));
+    setProcessingFiles(false);
+    if (result.errors.length > 0) notify(`Some photos could not be prepared: ${result.errors.join(' · ')}`);
+  };
+
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!category || !districtName || description.trim().length < 10 || !address.trim() || !contact.trim() || (!email.trim() && !phone.trim())) {
-      notify('Complete the required fields, including a district and a phone number or email. Description must be at least 10 characters.');
+    if (processingFiles) { notify('Wait for photos to finish compressing before submitting.'); return; }
+    if (!category || !districtName || description.trim().length < 10 || !address.trim()) {
+      notify('Complete the required fault type, district, description, and location. Description must be at least 10 characters.');
+      return;
+    }
+    const selectedTechnician = technicianOptions.find((technician) => technician.id === assignedTechnicianId) || null;
+    const selectedFeeder = feederOptions.find((feeder) => feeder.id === selectedFeederId) || null;
+    if (assignedTechnicianId && (!canAssign || !selectedTechnician)) {
+      notify('Choose a technician from the available list.');
       return;
     }
     setSubmitting(true);
-    if (file && file.size > 20 * 1024 * 1024) { setSubmitting(false); notify('Files must be 20 MB or smaller.'); return; }
+    if (files.some((file) => file.type.startsWith('image/') && file.size > maxCompressedImageBytes)) { setSubmitting(false); notify('Photos must be 500 KB or smaller after compression.'); return; }
+    if (files.some((file) => file.type.startsWith('video/') && file.size > 20 * 1024 * 1024)) { setSubmitting(false); notify('Videos must be 20 MB or smaller.'); return; }
+    if (files.some((file) => !file.type.startsWith('image/') && !file.type.startsWith('video/'))) { setSubmitting(false); notify('Only photos and videos can be attached.'); return; }
     const largeOutage = /\b(?:[5-9]\d|[1-9]\d{2,})\s*(?:customers|homes|households)\b/i.test(description);
     const critical = category === 'HT Fault'
       || (category === 'Substation Fault' && /failure|trip|bang|outage|major|critical/i.test(description))
@@ -888,37 +1505,43 @@ function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets
     const now = new Date();
     const localTicket: Ticket = {
       id: `FLT-${now.getFullYear()}-${String(Math.floor(843 + Math.random() * 9000)).padStart(4, '0')}`,
-      category, description: description.trim(), location: address.trim(), area: districtName, districtName, priority, status: 'New',
-      reporter: contact.trim(), technician: 'Unassigned', time: 'Just now', latitude: latitude ?? 5.59, longitude: longitude ?? -0.19,
+      category, description: description.trim(), location: address.trim(), area: districtName, districtName, priority, status: selectedTechnician ? 'Assigned' : 'New',
+      reporter: reporterName, technician: selectedTechnician?.fullName || 'Unassigned', time: 'Just now', latitude: latitude ?? 5.59, longitude: longitude ?? -0.19,
+      feeder: selectedFeeder?.name,
     };
     if (supabase && session) {
       const { data: categoryRow, error: categoryError } = await supabase.from('fault_categories').select('id').eq('name', category).single();
       if (categoryError) { setSubmitting(false); notify(`Unable to find fault category: ${categoryError.message}`); return; }
       let transformerUuid: string | null = null;
+      let feederUuid: string | null = selectedFeeder?.id || null;
       if (transformerId.trim()) {
-        const { data: transformerRow, error: transformerError } = await supabase.from('transformers').select('id').eq('asset_code', transformerId.trim()).maybeSingle();
+        const { data: transformerRow, error: transformerError } = await supabase.from('transformers').select('id,feeder_id').eq('asset_code', transformerId.trim()).maybeSingle();
         if (transformerError) { setSubmitting(false); notify(`Unable to find transformer: ${transformerError.message}`); return; }
+        if (selectedFeeder && transformerRow?.feeder_id && selectedFeeder.id !== transformerRow.feeder_id) {
+          setSubmitting(false);
+          notify('The selected feeder does not match the transformer feeder.');
+          return;
+        }
         transformerUuid = transformerRow?.id || null;
+        if (!feederUuid) feederUuid = transformerRow?.feeder_id || null;
+        if (!selectedFeeder && transformerRow?.feeder_id) {
+          const linkedFeeder = feederOptions.find((feeder) => feeder.id === transformerRow.feeder_id);
+          if (linkedFeeder) localTicket.feeder = linkedFeeder.name;
+        }
       }
       const { data, error } = await supabase.from('tickets').insert({
-        reporter_id: session.user.id, reporter_email: email.trim() || session.user.email || null, category_id: categoryRow.id, description: localTicket.description,
-        address: localTicket.location, district_name: districtName, latitude, longitude, priority, status: 'New', reporter_name: contact.trim(), reporter_phone: phone || null,
-        reported_at: now.toISOString(), transformer_id: transformerUuid, transformer_reported_id: transformerId.trim() || null, transformer_reported_location: transformerLocation || null,
+        reporter_id: session.user.id, reporter_email: reporterEmail || null, category_id: categoryRow.id, description: localTicket.description,
+        address: localTicket.location, district_name: districtName, latitude, longitude, priority, status: localTicket.status, reporter_name: reporterName, reporter_phone: reporterPhone || null,
+        assigned_technician_id: selectedTechnician?.id ?? null, assigned_team_id: selectedTechnician?.teamId ?? null,
+        reported_at: now.toISOString(), feeder_id: feederUuid, transformer_id: transformerUuid, transformer_reported_id: transformerId.trim() || null, transformer_reported_location: transformerLocation || null,
         transformer_rating_at_report: transformerRating || null, transformer_pole_platform_info: polePlatform || null,
         transformer_visible_damage: visibleDamage || null, transformer_oil_leakage: oilLeakage, transformer_fire_or_burning: fireOrBurning,
         transformer_noise_or_overheating: noiseOverheating || null, transformer_phase_info: phaseInfo || null,
       }).select('id,ticket_code').single();
       if (error) { setSubmitting(false); notify(`Unable to submit fault report: ${error.message}`); return; }
       localTicket.id = data.ticket_code;
-      if (file) {
-        const path = `${session.user.id}/${data.id}/${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-        const { error: uploadError } = await supabase.storage.from('ticket-attachments').upload(path, file, { contentType: file.type, upsert: false });
-        if (uploadError) notify(`Ticket submitted, but attachment upload failed: ${uploadError.message}`);
-        else {
-          const { error: attachmentError } = await supabase.from('ticket_attachments').insert({ ticket_id: data.id, storage_path: path, file_name: file.name, mime_type: file.type, uploaded_by: session.user.id });
-          if (attachmentError) notify(`Ticket submitted, but attachment record failed: ${attachmentError.message}`);
-        }
-      }
+      const uploadResult = await uploadTicketAttachments(data.id, session.user.id, files);
+      if (uploadResult.issues.length > 0) notify(`Ticket submitted, but some attachments failed: ${uploadResult.issues.join(' · ')}`);
     }
     setSubmitting(false);
     onCreated(localTicket);
@@ -944,6 +1567,8 @@ function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets
             <div className="form-grid">
               <label className="form-field full-field">Fault type <span className="required">*</span><select value={category} onChange={(event) => setCategory(event.target.value)} required><option value="">Select a fault category</option>{categories.map((item) => <option key={item}>{item}</option>)}</select></label>
               <label className="form-field full-field">District <span className="required">*</span><select value={districtName} onChange={(event) => setDistrictName(event.target.value)} required><option value="" disabled>Select a district</option>{districts.map((district) => <option key={district} value={district}>{district}</option>)}</select></label>
+              {supabase && <label className="form-field full-field">Feeder <small className="optional">(optional)</small><select value={selectedFeederId} onChange={(event) => setSelectedFeederId(event.target.value)} disabled={loadingFeeders}><option value="">{loadingFeeders ? 'Loading feeders…' : 'Select feeder if known'}</option>{feederOptions.map((feeder) => <option key={feeder.id} value={feeder.id}>{feeder.name}</option>)}</select></label>}
+              {canAssign && <label className="form-field full-field">Assigned technician <select value={assignedTechnicianId} onChange={(event) => setAssignedTechnicianId(event.target.value)} disabled={loadingTechnicians}><option value="">{loadingTechnicians ? 'Loading technicians…' : 'Unassigned'}</option>{technicianOptions.map((technician) => <option key={technician.id} value={technician.id}>{technician.fullName}</option>)}</select></label>}
               {category === 'Damaged Transformer' && <div className="transformer-fields full-field">
                 <div className="eyebrow">TRANSFORMER DETAILS</div>
                 <div className="form-grid">
@@ -962,13 +1587,16 @@ function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets
               {aiSuggestion && <div className="ai-suggestion"><Sparkles size={15} /><span>{aiSuggestion}</span></div>}
               {possibleDuplicates.length > 0 && <div className="duplicate-warning full-field"><AlertTriangle size={16} /><div><strong>Possible nearby open reports</strong><span>Check these tickets before submitting another report:</span>{possibleDuplicates.map((ticket) => <span className="duplicate-item" key={ticket.id}><b>{ticket.id}</b> · {ticket.category} · {ticket.location} · {ticket.status}</span>)}</div></div>}
               <label className="form-field full-field">Location / address <span className="required">*</span><div className="location-input"><MapPin size={16} /><input value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Street, landmark or neighborhood" required /><button type="button" onClick={locate}><LocateFixed size={14} /> Use GPS</button></div>{latitude !== null && longitude !== null && <small className="gps-confirm"><CheckCircle2 size={12} /> GPS coordinates attached</small>}</label>
-              <label className="form-field">Your name <span className="required">*</span><input value={contact} onChange={(event) => setContact(event.target.value)} placeholder="Full name" required /></label>
-              <label className="form-field">Email address<input value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" type="email" /></label>
-              <label className="form-field">Phone number<input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+233 20 000 0000" type="tel" /></label>
-              <div className="form-field full-field"><span>Photos or video <small className="optional">(optional)</small></span><label className="upload-field"><input type="file" accept="image/*,video/*" capture="environment" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /><Camera size={18} /><span>{file ? file.name : 'Add a photo or video'}<small>PNG, JPG or MP4 · Max 20 MB</small></span><span className="upload-action"><Plus size={15} /> Browse</span></label></div>
+              <div className="form-field full-field media-upload-field"><span>Photos or video <small className="optional">(optional)</small></span>
+                <div className="media-upload-actions">
+                  <label className={`upload-field ${processingFiles ? 'upload-disabled' : ''}`}><input type="file" accept="image/*,video/*" multiple disabled={processingFiles} onChange={(event) => { void addFiles(Array.from(event.target.files || [])); event.target.value = ''; }} /><Paperclip size={18} /><span>{processingFiles ? 'Compressing photos…' : 'Add existing photos or videos'}<small>Photos compressed to 500 KB max · Videos up to 20 MB · 5 files</small></span><span className="upload-action"><Plus size={15} /> Browse</span></label>
+                  <label className={`camera-capture-button ${processingFiles ? 'upload-disabled' : ''}`}><input type="file" accept="image/*" capture="environment" disabled={processingFiles} onChange={(event) => { void addFiles(Array.from(event.target.files || [])); event.target.value = ''; }} /><Camera size={16} /> Take photo</label>
+                </div>
+                {files.length > 0 && <ul className="selected-media-list">{files.map((file, index) => <li key={`${file.name}-${file.lastModified}-${index}`}><span>{file.name} <small>{file.type.startsWith('image/') ? `${(file.size / 1024).toFixed(0)} KB` : `${(file.size / (1024 * 1024)).toFixed(1)} MB`}</small></span><button type="button" className="icon-btn" disabled={processingFiles} onClick={() => setFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))} aria-label={`Remove ${file.name}`}><X size={14} /></button></li>)}</ul>}
+              </div>
             </div>
             <div className="electrical-warning"><AlertTriangle size={16} /><span><strong>Electrical safety:</strong> Stay clear of exposed wires or damaged equipment. Do not attempt repairs.</span></div>
-            <div className="modal-actions"><span><LockKeyhole size={13} /> Your contact details are kept private.</span><button type="submit" className="button button-primary" disabled={submitting}>{submitting ? <><RefreshCw size={15} className="spin" /> Submitting…</> : <>Submit report <ArrowUpRight size={15} /></>}</button></div>
+            <div className="modal-actions"><span><LockKeyhole size={13} /> Your contact details are kept private.</span><button type="submit" className="button button-primary" disabled={submitting || processingFiles}>{submitting ? <><RefreshCw size={15} className="spin" /> Submitting…</> : <>Submit report <ArrowUpRight size={15} /></>}</button></div>
           </form>
         </>}
       </div>
@@ -976,7 +1604,7 @@ function ReportModal({ tickets, onClose, onCreated, notify, session }: { tickets
   );
 }
 
-function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPriorityChange, onSaveWork, onEdit, onArchive }: {
+function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPriorityChange, onSaveWork, onAttachMedia, onEdit, onArchive }: {
   ticket: Ticket;
   role: string;
   notify: (message: string) => void;
@@ -985,6 +1613,7 @@ function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPri
   onAssign: (ticket: Ticket, technician: string) => Promise<void>;
   onPriorityChange: (ticket: Ticket, priority: Priority) => Promise<void>;
   onSaveWork: (ticket: Ticket, notes: string, materials: string, resolution: string) => Promise<void>;
+  onAttachMedia: (ticket: Ticket, files: File[]) => Promise<AttachmentUploadResult>;
   onEdit: (ticket: Ticket, details: TicketEdit) => Promise<boolean>;
   onArchive: (ticket: Ticket, archived: boolean) => Promise<boolean>;
 }) {
@@ -1004,10 +1633,19 @@ function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPri
   const [notes, setNotes] = useState(ticket.notes || '');
   const [materials, setMaterials] = useState(ticket.materialsUsed || '');
   const [resolution, setResolution] = useState(ticket.resolution || '');
+  const [resolutionPhotos, setResolutionPhotos] = useState<File[]>([]);
+  const [processingPhotos, setProcessingPhotos] = useState(false);
+  const [uploadingPhotos, setUploadingPhotos] = useState(false);
+  const [attachmentRefresh, setAttachmentRefresh] = useState(0);
   const [suggestedResponse, setSuggestedResponse] = useState(`We’ve received your report (${ticket.id}) and our team is reviewing it. Current status: ${ticket.status}.`);
   const [history, setHistory] = useState<{ from_status: string | null; to_status: string; created_at: string; note: string | null }[]>([]);
+  const [attachments, setAttachments] = useState<{ file_name: string; mime_type: string; signedUrl: string }[]>([]);
+  const [availableTechnicians, setAvailableTechnicians] = useState<TechnicianOption[]>(() => supabase ? [] : technicians.map((fullName) => ({ id: fullName, fullName, teamId: null })));
+  const [loadingTechnicians, setLoadingTechnicians] = useState(false);
   useEffect(() => {
     setEditing(false);
+    setAttachments([]);
+    setResolutionPhotos([]);
     setEditDraft({
       category: ticket.category,
       description: ticket.description,
@@ -1021,6 +1659,35 @@ function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPri
     setMaterials(ticket.materialsUsed || '');
     setResolution(ticket.resolution || '');
   }, [ticket.id]);
+  useEffect(() => {
+    const client = supabase;
+    if (!client) return;
+    let active = true;
+    const loadAttachments = async () => {
+      const { data: row, error: ticketError } = await client.from('tickets').select('id').eq('ticket_code', ticket.id).single();
+      if (!active) return;
+      if (ticketError) { notify(`Unable to load ticket attachments: ${ticketError.message}`); return; }
+      const { data, error } = await client.from('ticket_attachments')
+        .select('file_name,mime_type,storage_path')
+        .eq('ticket_id', row.id)
+        .order('created_at', { ascending: true });
+      if (!active) return;
+      if (error) { notify(`Unable to load ticket attachments: ${error.message}`); return; }
+      const signedResults = await Promise.all((data || []).map(async (attachment) => {
+        const { data: signed, error: signedError } = await client.storage
+          .from('ticket-attachments')
+          .createSignedUrl(attachment.storage_path, 3600);
+        if (signedError) return { error: signedError.message };
+        return { file_name: attachment.file_name, mime_type: attachment.mime_type, signedUrl: signed.signedUrl };
+      }));
+      if (!active) return;
+      const failed = signedResults.find((result) => 'error' in result);
+      if (failed && 'error' in failed) notify(`Unable to open ticket attachment: ${failed.error}`);
+      setAttachments(signedResults.filter((result): result is { file_name: string; mime_type: string; signedUrl: string } => 'signedUrl' in result));
+    };
+    void loadAttachments();
+    return () => { active = false; };
+  }, [ticket.id, notify, attachmentRefresh]);
   useEffect(() => {
     const client = supabase;
     if (!client) return;
@@ -1040,6 +1707,32 @@ function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPri
   useEffect(() => {
     setSuggestedResponse(`We’ve received your report (${ticket.id}) and our team is reviewing it. Current status: ${ticket.status}.`);
   }, [ticket.id, ticket.status]);
+  useEffect(() => {
+    const client = supabase;
+    if (!client || !['administrator', 'supervisor'].includes(role)) return;
+    let active = true;
+    const loadTechnicians = async () => {
+      setLoadingTechnicians(true);
+      const { data, error } = await client.from('technicians')
+        .select('id,full_name,team_id')
+        .eq('is_active', true)
+        .order('full_name');
+      if (!active) return;
+      if (error) {
+        notify(`Unable to load technicians: ${error.message}`);
+        setLoadingTechnicians(false);
+        return;
+      }
+      setAvailableTechnicians(data.map((technician) => ({
+        id: technician.id,
+        fullName: technician.full_name,
+        teamId: technician.team_id,
+      })));
+      setLoadingTechnicians(false);
+    };
+    void loadTechnicians();
+    return () => { active = false; };
+  }, [role, notify]);
   const nextStatus: Record<string, TicketStatus> = {
     New: 'Acknowledged', Acknowledged: 'Assigned', Assigned: 'In Progress',
     'In Progress': 'Awaiting Materials', 'Awaiting Materials': 'Resolved',
@@ -1050,6 +1743,42 @@ function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPri
   const canManage = !isArchived && (isAdministrator || role === 'supervisor');
   const canWork = !isArchived && (canManage || role === 'technician');
   const targetStatus = nextStatus[ticket.status] || 'Assigned';
+  const canCloseTicket = !isArchived && ticket.status === 'Verified' && ['customer', 'technician'].includes(role);
+  const canAdvance = (canWork && !(role === 'technician' && ['Resolved', 'Verified', 'Closed'].includes(ticket.status))) || canCloseTicket;
+  const addResolutionPhotos = async (incoming: File[]) => {
+    const images = incoming.filter((file) => file.type.startsWith('image/'));
+    if (images.length !== incoming.length) notify('Only photos can be added to the resolution record.');
+    const uniqueImages = images.filter((candidate) => !resolutionPhotos.some((file) => file.name === candidate.name && file.size === candidate.size && file.lastModified === candidate.lastModified));
+    const availableSlots = Math.max(0, 5 - resolutionPhotos.length);
+    if (uniqueImages.length > availableSlots) notify('You can attach up to 5 resolution photos at a time.');
+    const selectedImages = uniqueImages.slice(0, availableSlots);
+    if (selectedImages.length === 0) return;
+    setProcessingPhotos(true);
+    const result = await prepareMediaFiles(selectedImages);
+    setResolutionPhotos((current) => [...current, ...result.files].slice(0, 5));
+    setProcessingPhotos(false);
+    if (result.errors.length > 0) notify(`Some resolution photos could not be prepared: ${result.errors.join(' · ')}`);
+  };
+  const uploadResolutionPhotos = async () => {
+    if (!canWork || resolutionPhotos.length === 0 || processingPhotos || uploadingPhotos) return;
+    setUploadingPhotos(true);
+    let result: AttachmentUploadResult;
+    try {
+      result = await onAttachMedia(ticket, resolutionPhotos);
+    } catch (error) {
+      notify(`Unable to attach resolution photos: ${error instanceof Error ? error.message : 'Unexpected upload error.'}`);
+      setUploadingPhotos(false);
+      return;
+    }
+    setUploadingPhotos(false);
+    setResolutionPhotos(result.failedFiles);
+    if (result.uploaded > 0) {
+      setAttachmentRefresh((current) => current + 1);
+      notify(`${result.uploaded} resolution photo${result.uploaded === 1 ? '' : 's'} attached to ${ticket.id}.${result.issues.length ? ` Some failed: ${result.issues.join(' · ')}` : ''}`);
+    } else if (result.issues.length > 0) {
+      notify(`Unable to attach resolution photos: ${result.issues.join(' · ')}`);
+    }
+  };
   const saveWork = async () => {
     setBusy(true);
     await onSaveWork(ticket, notes, materials, resolution);
@@ -1139,16 +1868,27 @@ function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPri
           <div className="ai-summary"><div><Sparkles size={14} /><strong>AI supervisor summary</strong></div><p>{ticket.category} reported at {ticket.location}. {descriptionSummary}</p><label>Suggested reporter response<textarea value={suggestedResponse} onChange={(event) => setSuggestedResponse(event.target.value)} disabled={!canManage} rows={2} /></label>{canManage && <button className="copy-response" onClick={() => { void navigator.clipboard.writeText(suggestedResponse); notify('Suggested response copied.'); }}>Copy response</button>}</div>
           <div className="drawer-section">
             <h4>FAULT LOCATION</h4>
-            <div className="drawer-location"><MapPin size={16} /><div><strong>{ticket.location}</strong><span>{ticket.area} · {ticket.latitude.toFixed(4)}, {ticket.longitude.toFixed(4)}</span></div></div>
+            <div className="drawer-location"><MapPin size={16} /><div><strong>{ticket.location}</strong><span>{ticket.area} · {ticket.latitude.toFixed(4)}, {ticket.longitude.toFixed(4)}</span>{ticket.feeder && <span>Feeder: {ticket.feeder}</span>}</div></div>
             <button className="directions-button" onClick={() => window.open(`https://www.google.com/maps/dir/?api=1&destination=${ticket.latitude},${ticket.longitude}`, '_blank', 'noopener,noreferrer')}><MapIcon size={15} /> Open directions <ArrowUpRight size={13} /></button>
           </div>
+          {attachments.length > 0 && <div className="drawer-section">
+            <h4>PHOTOS & VIDEOS ({attachments.length})</h4>
+            <div className="ticket-attachments">{attachments.map((attachment) => <a key={`${attachment.file_name}-${attachment.signedUrl}`} href={attachment.signedUrl} target="_blank" rel="noreferrer" className="ticket-attachment">
+              {attachment.mime_type.startsWith('image/')
+                ? <img src={attachment.signedUrl} alt={attachment.file_name} loading="lazy" />
+                : attachment.mime_type.startsWith('video/')
+                  ? <video src={attachment.signedUrl} controls preload="metadata" />
+                  : <Paperclip size={18} />}
+              <span>{attachment.file_name}</span>
+            </a>)}</div>
+          </div>}
           <div className="drawer-section">
             <h4>REPORTER</h4>
             <div className="reporter-row"><div className="profile-pic reporter-pic">{ticket.reporter.split(' ').map((part) => part[0]).join('').slice(0, 2)}</div><div><strong>{ticket.reporter}</strong><span>Customer · Reported {ticket.time}</span></div></div>
           </div>
           <div className="drawer-section">
             <h4>ASSIGNMENT</h4>
-            <label className="assign-select">Assigned technician<select value={ticket.technician} disabled={!canManage} onChange={(event) => { void onAssign(ticket, event.target.value); }}><option>Unassigned</option>{technicians.map((name) => <option key={name}>{name}</option>)}</select><ChevronDown size={14} /></label>
+            <label className="assign-select">Assigned technician<select value={ticket.technician} disabled={!canManage || loadingTechnicians} onChange={(event) => { void onAssign(ticket, event.target.value); }}><option>Unassigned</option>{ticket.technician !== 'Unassigned' && !availableTechnicians.some((technician) => technician.fullName === ticket.technician) && <option value={ticket.technician}>{ticket.technician} (inactive/current)</option>}{availableTechnicians.map((technician) => <option key={technician.id} value={technician.fullName}>{technician.fullName}</option>)}</select><ChevronDown size={14} /></label>
             <div className="safety-warning"><ShieldCheck size={17} /><div><strong>Electrical safety warning</strong><span>Only authorized personnel may work on equipment. Confirm isolation, testing, PPE and utility safety procedures before starting.</span></div></div>
           </div>
           <div className="drawer-section">
@@ -1160,13 +1900,21 @@ function TicketDrawer({ ticket, role, notify, onClose, onUpdate, onAssign, onPri
             <textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Add inspection notes or repair details..." disabled={!canWork} />
             <label className="work-field">Materials used<textarea value={materials} onChange={(event) => setMaterials(event.target.value)} placeholder="List materials and quantities..." rows={2} disabled={!canWork} /></label>
             <label className="work-field">Repair / resolution details<textarea value={resolution} onChange={(event) => setResolution(event.target.value)} placeholder="Record repair work or resolution..." rows={2} disabled={!canWork} /></label>
+            {canWork && <div className="resolution-photo-field">
+              <span>Resolution photos <small className="optional">(optional · compressed to 500 KB max)</small></span>
+              <div className="media-upload-actions">
+                <label className={`upload-field ${processingPhotos ? 'upload-disabled' : ''}`}><input type="file" accept="image/*" multiple disabled={processingPhotos || uploadingPhotos} onChange={(event) => { void addResolutionPhotos(Array.from(event.target.files || [])); event.target.value = ''; }} /><Paperclip size={17} /><span>{processingPhotos ? 'Compressing photos…' : 'Choose photos'}<small>Up to 5 resolution photos</small></span><span className="upload-action"><Plus size={14} /> Browse</span></label>
+                <label className={`camera-capture-button ${processingPhotos || uploadingPhotos ? 'upload-disabled' : ''}`}><input type="file" accept="image/*" capture="environment" disabled={processingPhotos || uploadingPhotos} onChange={(event) => { void addResolutionPhotos(Array.from(event.target.files || [])); event.target.value = ''; }} /><Camera size={16} /> Take photo</label>
+              </div>
+              {resolutionPhotos.length > 0 && <ul className="selected-media-list">{resolutionPhotos.map((file, index) => <li key={`${file.name}-${file.lastModified}-${index}`}><span>{file.name} <small>{(file.size / 1024).toFixed(0)} KB</small></span><button type="button" className="icon-btn" disabled={uploadingPhotos} onClick={() => setResolutionPhotos((current) => current.filter((_, fileIndex) => fileIndex !== index))} aria-label={`Remove ${file.name}`}><X size={14} /></button></li>)}</ul>}
+              <button type="button" className="button button-outline compact resolution-photo-upload" disabled={!canWork || resolutionPhotos.length === 0 || processingPhotos || uploadingPhotos} onClick={() => { void uploadResolutionPhotos(); }}>{uploadingPhotos ? <><RefreshCw size={13} className="spin" /> Uploading…</> : <><Camera size={13} /> Attach resolution photos</>}</button>
+            </div>}
             {canWork && <button className="button button-outline compact" disabled={busy} onClick={() => void saveWork()}><Check size={14} /> Save work details</button>}
-            <button className="button button-outline compact" disabled={!canWork} onClick={() => notify('Use the report form to attach photos to this ticket.')}><Paperclip size={14} /> Add photo / attachment</button>
           </div>
         </div>
-        {canWork && <div className="drawer-footer">
+        {canAdvance && <div className="drawer-footer">
           {canManage && <button className="button button-outline" onClick={() => { setSafetyConfirmed(false); setShowSafety(true); }}><ShieldCheck size={15} /> Safety checklist</button>}
-          {!(role === 'technician' && targetStatus === 'Closed') && <button className="button button-primary" disabled={busy} onClick={requestAdvance}>{busy ? <RefreshCw size={15} className="spin" /> : <>Move to {targetStatus} <ArrowUpRight size={14} /></>}</button>}
+          <button className="button button-primary" disabled={busy} onClick={requestAdvance}>{busy ? <RefreshCw size={15} className="spin" /> : <>{targetStatus === 'Closed' ? 'Close ticket' : `Move to ${targetStatus}`} <ArrowUpRight size={14} /></>}</button>
         </div>}
         {showSafety && <div className="safety-overlay"><div className="safety-dialog">
           <button className="icon-btn" onClick={() => setShowSafety(false)} aria-label="Close safety warning"><X size={18} /></button>
@@ -1208,6 +1956,7 @@ function ProfileCompletionScreen({ profile, onComplete, onSignOut }: { profile: 
       <div className="auth-art-footer"><ShieldCheck size={15} /> Secure operations workspace</div>
     </div>
     <div className="auth-form-side"><form className="auth-form profile-completion-form" onSubmit={submit}>
+      <div className="auth-card-brand"><BrandContent /></div>
       <div className="auth-icon"><ShieldCheck size={21} /></div>
       <div className="eyebrow">FIRST SIGN-IN SETUP</div>
       <h2>Finish your registration</h2>
@@ -1262,6 +2011,7 @@ function PasswordRecoveryScreen({ onComplete, onCancel }: { onComplete: (passwor
     </div>
     <div className="auth-form-side">
       <form className="auth-form" onSubmit={submit}>
+        <div className="auth-card-brand"><BrandContent /></div>
         <div className="auth-icon"><LockKeyhole size={21} /></div>
         <div className="eyebrow">PASSWORD RESET</div>
         <h2>Choose a new password</h2>
@@ -1347,8 +2097,8 @@ function AuthScreen({ error, onSignedIn }: { error: string; onSignedIn: (session
       </div>
       <div className="auth-form-side">
         <form className="auth-form" onSubmit={passwordResetMode ? requestPasswordReset : authenticate}>
+          <div className="auth-card-brand"><BrandContent /></div>
           <div className="auth-icon"><LockKeyhole size={21} /></div>
-          <div className="eyebrow">{passwordResetMode ? 'PASSWORD RESET' : 'WELCOME BACK'}</div>
           <h2>{passwordResetMode ? 'Reset your password' : 'Sign in to your workspace'}</h2>
           <p>{passwordResetMode ? 'Enter your work email and we’ll send a secure reset link.' : 'Enter the username and password provided by your administrator.'}</p>
           {message && <div className="auth-error"><AlertTriangle size={15} />{message}</div>}
@@ -1357,13 +2107,12 @@ function AuthScreen({ error, onSignedIn }: { error: string; onSignedIn: (session
             {resetEmailSent && <div className="auth-success-message" role="status">If an account exists for that email, a reset link has been sent. Check your inbox and spam folder.</div>}
             <button type="submit" className="button button-primary auth-submit" disabled={busy}>{busy ? 'Sending…' : 'Send reset link'}</button>
           </> : <>
-            <button type="button" className="microsoft-button" disabled={busy} onClick={() => { void signInWithMicrosoft(); }}><span className="microsoft-mark"><i /><i /><i /><i /></span>Continue with Microsoft</button>
-            <div className="auth-separator"><span>OR SIGN IN WITH EMAIL</span></div>
             <label>Username (work email)<input autoComplete="username" type="email" placeholder="you@utility.com" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
             <label>Password<div className="password-field"><input autoComplete="current-password" type={showPassword ? 'text' : 'password'} placeholder="Enter your password" value={password} onChange={(event) => setPassword(event.target.value)} required /><button type="button" className="icon-btn" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label>
             <div className="auth-options"><label><input type="checkbox" defaultChecked /> Remember me</label><button type="button" onClick={() => { setPasswordResetMode(true); setResetEmailSent(false); setMessage(''); }}>Forgot password?</button></div>
             <button type="submit" className="button button-primary auth-submit" disabled={busy}>{busy ? 'Please wait…' : <>Sign in <ArrowUpRight size={15} /></>}</button>
-            <div className="auth-separator"><span>SECURE ACCESS</span></div>
+            <div className="auth-separator"><span>OR</span></div>
+            <button type="button" className="microsoft-button" disabled={busy} onClick={() => { void signInWithMicrosoft(); }}><span className="microsoft-mark"><i /><i /><i /><i /></span>Continue with Microsoft</button>
             <div className="auth-security"><ShieldCheck size={15} /> Protected by Supabase authentication and role-based access</div>
           </>}
         </form>
