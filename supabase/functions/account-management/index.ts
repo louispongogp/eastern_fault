@@ -162,6 +162,71 @@ Deno.serve(async (request: Request) => {
     return respond(result);
   }
 
+  if (body.action === "reset_user_password") {
+    if (callerRole !== "administrator") return respond({ error: "Only administrators can reset user passwords." }, 403);
+    const userId = readText(body.user_id, 36, 36);
+    if (!userId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
+      return respond({ error: "A valid user ID is required." }, 400);
+    }
+    if (userId === authData.user.id) return respond({ error: "Use your own account password recovery to reset your administrator password." }, 409);
+
+    const { data: target, error: targetError } = await adminClient
+      .from("profiles")
+      .select("id,email,must_complete_registration")
+      .eq("id", userId)
+      .maybeSingle();
+    if (targetError) return respond({ error: `Unable to load the user account: ${targetError.message}` }, 500);
+    if (!target) return respond({ error: "The user account was not found." }, 404);
+
+    const { data: targetAuth, error: targetAuthError } = await adminClient.auth.admin.getUserById(userId);
+    if (targetAuthError || !targetAuth.user) return respond({ error: "Unable to verify the user's authentication account." }, 500);
+
+    const temporaryPassword = Array.from(
+      crypto.getRandomValues(new Uint8Array(24)),
+      (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
+
+    const { data: updatedProfile, error: profileUpdateError } = await adminClient
+      .from("profiles")
+      .update({ must_complete_registration: true })
+      .eq("id", userId)
+      .select("id")
+      .maybeSingle();
+    if (profileUpdateError || !updatedProfile) {
+      return respond({ error: `Unable to require a password change at next sign-in: ${profileUpdateError?.message || "The profile was not updated."}` }, 500);
+    }
+
+    const { error: passwordUpdateError } = await adminClient.auth.admin.updateUserById(userId, {
+      password: temporaryPassword,
+      user_metadata: {
+        ...targetAuth.user.user_metadata,
+        must_complete_registration: true,
+      },
+    });
+    if (passwordUpdateError) {
+      const { error: rollbackError } = await adminClient
+        .from("profiles")
+        .update({ must_complete_registration: target.must_complete_registration })
+        .eq("id", userId);
+      return respond({
+        error: `Unable to reset the password: ${passwordUpdateError.message}${rollbackError ? ` The registration flag rollback also failed: ${rollbackError.message}` : ""}`,
+      }, 500);
+    }
+
+    const { error: auditError } = await adminClient.from("audit_logs").insert({
+      actor_id: authData.user.id,
+      entity_type: "profile",
+      entity_id: userId,
+      action: "admin_user_password_reset",
+      details: { email: target.email },
+    });
+    return respond({
+      success: true,
+      temporary_password: temporaryPassword,
+      warning: auditError ? "Password reset, but the audit event could not be recorded." : null,
+    });
+  }
+
   if (body.action === "set_technician_active") {
     if (callerRole !== "administrator") return respond({ error: "Only administrators can change technician status." }, 403);
     const technicianId = readText(body.technician_id, 36, 36);

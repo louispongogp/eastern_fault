@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bell, BriefcaseBusiness,
   CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList,
-  Download, FileText, Filter, Gauge, Headphones, MapPin, Menu, MoreHorizontal,
+  Download, FileText, Filter, Gauge, Headphones, MapPin, Menu, MoreHorizontal, Copy,
   Plus, Search, Settings, ShieldCheck, Siren, SlidersHorizontal, Sparkles, Users, X, Zap,
   Map as MapIcon, Building2, BarChart3, LogOut, LockKeyhole, Eye, EyeOff, Camera, LocateFixed,
   Paperclip, CheckCircle2, RefreshCw, Archive, ArchiveRestore, Pencil, Save, Trash2,
@@ -470,6 +470,11 @@ function App() {
   }), [tickets, query, filter]);
 
   const notify = useCallback((message: string) => setToast(message), []);
+  const signOut = async () => {
+    if (!supabase) return;
+    const { error } = await supabase.auth.signOut();
+    if (error) notify(`Unable to sign out: ${error.message}`);
+  };
   const toggleNotifications = async () => {
     const opening = !notificationOpen;
     setNotificationOpen(opening);
@@ -732,7 +737,7 @@ function App() {
         </nav>
         <div className="sidebar-bottom">
           <div className="support-card"><div className="support-icon"><Headphones size={17} /></div><strong>Need a hand?</strong><p>Our operations team is here to help.</p><button onClick={() => notify('Support desk: support@gridguard.example')}>Contact support <ArrowUpRight size={14} /></button></div>
-          <div className="user-profile"><div className="profile-pic">AK</div><div className="profile-copy"><strong>{session?.user.user_metadata?.full_name || 'Adwoa K.'}</strong><span>{session ? `${session.user.email} · ${userRole}` : 'Operations manager'}</span></div><button className="icon-btn" aria-label="Account options" onClick={() => session && supabase?.auth.signOut()}>{session ? <LogOut size={17} /> : <MoreHorizontal size={18} />}</button></div>
+          <div className="user-profile"><div className="profile-pic">AK</div><div className="profile-copy"><strong>{session?.user.user_metadata?.full_name || 'Adwoa K.'}</strong><span>{session ? `${session.user.email} · ${userRole}` : 'Operations manager'}</span></div>{session ? <button className="button button-outline compact profile-signout" aria-label="Sign out" title="Sign out" onClick={() => { void signOut(); }}><LogOut size={14} /><span>Sign out</span></button> : <button className="icon-btn" aria-label="Account options"><MoreHorizontal size={18} /></button>}</div>
         </div>
       </aside>
       {mobileMenu && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setMobileMenu(false)} />}
@@ -1111,6 +1116,8 @@ function UsersPage({ role, notify, currentUserId }: { role: string; notify: (mes
   const [createAccountOpen, setCreateAccountOpen] = useState(false);
   const [creatingAccount, setCreatingAccount] = useState(false);
   const [createAccountError, setCreateAccountError] = useState('');
+  const [resettingUserId, setResettingUserId] = useState('');
+  const [temporaryPassword, setTemporaryPassword] = useState<{ name: string; email: string; password: string; warning: string | null } | null>(null);
   const [accountForm, setAccountForm] = useState<ManagedAccountForm>({
     full_name: '', email: '', phone: '', staff_id: '', district_name: '', designation: '', password: '', role: 'customer',
   });
@@ -1175,6 +1182,40 @@ function UsersPage({ role, notify, currentUserId }: { role: string; notify: (mes
     setUsers((current) => current.map((item) => item.id === user.id ? { ...item, isActive } : item));
     notify(`${user.name} ${isActive ? 'enabled' : 'disabled'}.${typeof data.warning === 'string' ? ` ${data.warning}` : ''}`);
   };
+  const resetUserPassword = async (user: (typeof users)[number]) => {
+    if (role !== 'administrator' || !supabase || user.id.startsWith('demo-') || user.id === currentUserId) return;
+    if (!window.confirm(`Reset ${user.name}'s password? A temporary password will be generated and must be shared with them securely.`)) return;
+    setResettingUserId(user.id);
+    try {
+      const { data, error } = await supabase.functions.invoke('account-management', {
+        body: { action: 'reset_user_password', user_id: user.id },
+      });
+      const invocationError = error ? await getFunctionErrorMessage(error) : null;
+      if (invocationError || data?.error || !data?.success || typeof data?.temporary_password !== 'string') {
+        notify(`Unable to reset password: ${invocationError || data?.error || 'The server did not return a temporary password.'}`);
+        return;
+      }
+      setTemporaryPassword({
+        name: user.name,
+        email: user.email,
+        password: data.temporary_password,
+        warning: typeof data.warning === 'string' ? data.warning : null,
+      });
+    } catch (error) {
+      notify(`Unable to reset password: ${error instanceof Error ? error.message : 'Please try again.'}`);
+    } finally {
+      setResettingUserId('');
+    }
+  };
+  const copyTemporaryPassword = async () => {
+    if (!temporaryPassword) return;
+    try {
+      await navigator.clipboard.writeText(temporaryPassword.password);
+      notify('Temporary password copied. Share it with the user securely.');
+    } catch (error) {
+      notify(`Unable to copy the temporary password: ${error instanceof Error ? error.message : 'Clipboard access was denied.'}`);
+    }
+  };
   const visibleUsers = users.filter((user) => [user.name, user.email, user.role].some((value) => value.toLowerCase().includes(query.toLowerCase())));
   const openAccountForm = () => {
     setCreateAccountError('');
@@ -1235,7 +1276,29 @@ function UsersPage({ role, notify, currentUserId }: { role: string; notify: (mes
     <section className="panel user-panel">
       <div className="panel-heading"><div><h2>All user accounts</h2><p>{users.length} accounts · Every administrator can view users, assign roles, and manage access.</p></div><label className="user-search"><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search users" /></label></div>
       {loadError && <div className="error-banner"><AlertTriangle size={15} />{loadError}</div>}
-      {loadingUsers ? <div className="empty-state"><RefreshCw size={22} className="spin" /><span>Loading users…</span></div> : <div className="table-overflow"><table><thead><tr><th>USER</th><th>EMAIL</th><th>PHONE</th><th>ROLE</th><th>ACCESS</th>{role === 'administrator' && <th>ACTIONS</th>}</tr></thead><tbody>{visibleUsers.map((user) => <tr key={user.id}><td><span className="assignee"><span className="mini-avatar">{user.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span>{user.name}</span></td><td>{user.email}</td><td className="muted-cell">{user.phone || '—'}</td><td><select className="role-select" value={user.role} disabled={role !== 'administrator' || user.id === currentUserId} onChange={(event) => { void changeRole(user.id, event.target.value); }} aria-label={`Role for ${user.name}`}>{roleOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></td><td><span className={`status-badge ${user.isActive ? 'green' : 'gray'}`}><i />{user.isActive ? 'Enabled' : 'Disabled'}</span></td>{role === 'administrator' && <td><button className={`button button-outline compact ${user.isActive ? 'user-disable-button' : ''}`} disabled={user.id === currentUserId || !supabase || user.id.startsWith('demo-')} onClick={() => { void setUserActive(user); }}>{user.isActive ? 'Disable' : 'Enable'}</button></td>}</tr>)}</tbody></table>{visibleUsers.length === 0 && <div className="empty-state"><Users size={24} /><strong>No matching users</strong><span>Try a different search.</span></div>}</div>}
+      {loadingUsers ? (
+        <div className="empty-state"><RefreshCw size={22} className="spin" /><span>Loading users…</span></div>
+      ) : (
+        <div className="table-overflow">
+          <table>
+            <thead><tr><th>USER</th><th>EMAIL</th><th>PHONE</th><th>ROLE</th><th>ACCESS</th>{role === 'administrator' && <th>ACTIONS</th>}</tr></thead>
+            <tbody>{visibleUsers.map((user) => (
+              <tr key={user.id}>
+                <td><span className="assignee"><span className="mini-avatar">{user.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span>{user.name}</span></td>
+                <td>{user.email}</td>
+                <td className="muted-cell">{user.phone || '—'}</td>
+                <td><select className="role-select" value={user.role} disabled={role !== 'administrator' || user.id === currentUserId} onChange={(event) => { void changeRole(user.id, event.target.value); }} aria-label={`Role for ${user.name}`}>{roleOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></td>
+                <td><span className={`status-badge ${user.isActive ? 'green' : 'gray'}`}><i />{user.isActive ? 'Enabled' : 'Disabled'}</span></td>
+                {role === 'administrator' && <td><div className="user-actions">
+                  <button className="button button-outline compact" disabled={user.id === currentUserId || !supabase || user.id.startsWith('demo-') || resettingUserId === user.id} onClick={() => { void resetUserPassword(user); }}>{resettingUserId === user.id ? 'Resetting…' : 'Reset password'}</button>
+                  <button className={`button button-outline compact ${user.isActive ? 'user-disable-button' : ''}`} disabled={user.id === currentUserId || !supabase || user.id.startsWith('demo-')} onClick={() => { void setUserActive(user); }}>{user.isActive ? 'Disable' : 'Enable'}</button>
+                </div></td>}
+              </tr>
+            ))}</tbody>
+          </table>
+          {visibleUsers.length === 0 && <div className="empty-state"><Users size={24} /><strong>No matching users</strong><span>Try a different search.</span></div>}
+        </div>
+      )}
     </section>
     {createAccountOpen && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !creatingAccount) closeAccountForm(); }}>
       <div className="report-modal account-modal" role="dialog" aria-modal="true" aria-labelledby="create-account-title">
@@ -1255,6 +1318,16 @@ function UsersPage({ role, notify, currentUserId }: { role: string; notify: (mes
           </div>
           <div className="modal-actions"><span><ShieldCheck size={13} /> Username is the email address.</span><button type="submit" className="button button-primary" disabled={creatingAccount}>{creatingAccount ? <><RefreshCw size={15} className="spin" /> Creating…</> : <>Create account <ArrowUpRight size={15} /></>}</button></div>
         </form>
+      </div>
+    </div>}
+    {temporaryPassword && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setTemporaryPassword(null); }}>
+      <div className="report-modal account-modal reset-password-modal" role="dialog" aria-modal="true" aria-labelledby="temporary-password-title">
+        <button type="button" className="modal-close icon-btn" onClick={() => setTemporaryPassword(null)} aria-label="Close"><X size={19} /></button>
+        <div className="modal-header"><div className="report-icon"><LockKeyhole size={19} /></div><div><div className="eyebrow">PASSWORD RESET</div><h2 id="temporary-password-title">Temporary password created</h2><p>For {temporaryPassword.name} ({temporaryPassword.email})</p></div></div>
+        {temporaryPassword.warning && <div className="error-banner"><AlertTriangle size={15} />{temporaryPassword.warning}</div>}
+        <label className="form-field">Temporary password<input className="temporary-password-value" readOnly value={temporaryPassword.password} onFocus={(event) => event.currentTarget.select()} /></label>
+        <p className="reset-password-instructions">Share this password securely. The user must sign out, sign in with it, then finish registration by choosing a new password. Existing sessions are not signed out automatically.</p>
+        <div className="modal-actions"><span><ShieldCheck size={13} />This password is shown once.</span><div className="user-actions"><button type="button" className="button button-outline" onClick={() => { void copyTemporaryPassword(); }}><Copy size={14} />Copy password</button><button type="button" className="button button-primary" onClick={() => setTemporaryPassword(null)}>Done</button></div></div>
       </div>
     </div>}
   </div>;
