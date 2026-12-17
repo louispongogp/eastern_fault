@@ -632,8 +632,15 @@ tbody tr:hover { background: #fafbfd; }
   .team-grid { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 920px) {
-  .sidebar { width: 210px; }
-  .main-content { width: calc(100% - 210px); margin-left: 210px; }
+  .sidebar { width: min(275px, 82vw); height: 100vh; height: 100dvh; transform: translateX(-105%); transition: transform .22s ease; box-shadow: 8px 0 35px #0b1a2b35; }
+  .sidebar.sidebar-open { transform: translateX(0); }
+  .mobile-menu-btn, .mobile-close { display: inline-grid; }
+  .mobile-menu-btn { width: 34px; height: 34px; }
+  .mobile-close { margin-left: auto; }
+  .sidebar-scrim { position: fixed; z-index: 19; inset: 0; border: 0; background: #0e1c2b77; }
+  .main-content { width: 100%; margin-left: 0; }
+  .topbar { justify-content: flex-start; gap: 12px; }
+  .top-actions { margin-left: auto; }
   .dashboard-grid { grid-template-columns: 1fr; }
   .category-panel { min-height: 278px; }
   .donut-wrap { height: 135px; margin-top: -4px; }
@@ -824,6 +831,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .support-card button, .user-profile .icon-btn { color: #4663f2; }
 .profile-pic { color: #4663f2; background: #e9edff; }
 .user-profile { border-top-color: #e7ebf3; }
+.user-profile .profile-signout { border-color: #d3dcef; color: #334fc9; background: #f4f6ff; }
+.user-profile .profile-signout:hover { border-color: #aab9ec; color: #253eac; background: #e9edff; }
+.top-signout { flex-shrink: 0; border-color: #d3dcef; color: #334fc9; }
+.top-signout:hover { border-color: #aab9ec; color: #253eac; background: #f4f6ff; }
+@media (max-width: 480px) {
+  .topbar .search-wrap { display: none; }
+}
 .main-content { background: #f3f6fb; }
 .topbar { border-bottom-color: #e5eaf3; }
 .page-heading h1, .metric-bottom > strong, .donut-center strong, .performance-stats strong { color: #17264a; }

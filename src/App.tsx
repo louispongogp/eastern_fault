@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bell, BriefcaseBusiness,
   CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList,
-  Download, FileText, Filter, Gauge, Headphones, MapPin, Menu, MoreHorizontal, Copy,
+  Download, FileText, Filter, Gauge, Headphones, MapPin, Menu, MoreHorizontal,
   Plus, Search, Settings, ShieldCheck, Siren, SlidersHorizontal, Sparkles, Users, X, Zap,
   Map as MapIcon, Building2, BarChart3, LogOut, LockKeyhole, Eye, EyeOff, Camera, LocateFixed,
   Paperclip, CheckCircle2, RefreshCw, Archive, ArchiveRestore, Pencil, Save, Trash2,
@@ -750,6 +750,7 @@ function App() {
             <div className="notification-wrap"><button className="icon-btn top-bell" aria-label="Notifications" aria-expanded={notificationOpen} onClick={() => { void toggleNotifications(); }}><Bell size={18} />{notifications.some((item) => !item.read_at) && <i />}</button>{notificationOpen && <div className="notification-popover"><div className="notification-heading"><strong>Notifications</strong><span>{notifications.filter((item) => !item.read_at).length} unread</span></div>{notifications.length === 0 ? <div className="notification-empty">You’re all caught up.</div> : notifications.map((item) => <button className={`notification-item ${item.read_at ? '' : 'unread'}`} key={item.id} onClick={() => { void markNotificationRead(item); }}><i /><span><strong>{item.title}</strong><small>{item.message}</small><time>{new Date(item.created_at).toLocaleString()}</time></span></button>)}</div>}</div>
             <div className="top-divider" />
             <div className="today-label"><CalendarDays size={16} /><span>Today, 12 Dec</span></div>
+            {session && <button className="button button-outline top-signout" onClick={() => { void signOut(); }}><LogOut size={15} />Sign out</button>}
           </div>
         </header>
         {loadError && <div className="error-banner"><AlertTriangle size={16} />{loadError}<button onClick={() => setLoadError('')} aria-label="Dismiss error"><X size={14} /></button></div>}
@@ -1117,7 +1118,9 @@ function UsersPage({ role, notify, currentUserId }: { role: string; notify: (mes
   const [creatingAccount, setCreatingAccount] = useState(false);
   const [createAccountError, setCreateAccountError] = useState('');
   const [resettingUserId, setResettingUserId] = useState('');
-  const [temporaryPassword, setTemporaryPassword] = useState<{ name: string; email: string; password: string; warning: string | null } | null>(null);
+  const [resetTarget, setResetTarget] = useState<{ id: string; name: string; email: string } | null>(null);
+  const [temporaryPassword, setTemporaryPassword] = useState('');
+  const [temporaryPasswordConfirmation, setTemporaryPasswordConfirmation] = useState('');
   const [accountForm, setAccountForm] = useState<ManagedAccountForm>({
     full_name: '', email: '', phone: '', staff_id: '', district_name: '', designation: '', password: '', role: 'customer',
   });
@@ -1182,38 +1185,37 @@ function UsersPage({ role, notify, currentUserId }: { role: string; notify: (mes
     setUsers((current) => current.map((item) => item.id === user.id ? { ...item, isActive } : item));
     notify(`${user.name} ${isActive ? 'enabled' : 'disabled'}.${typeof data.warning === 'string' ? ` ${data.warning}` : ''}`);
   };
-  const resetUserPassword = async (user: (typeof users)[number]) => {
+  const openPasswordReset = (user: (typeof users)[number]) => {
     if (role !== 'administrator' || !supabase || user.id.startsWith('demo-') || user.id === currentUserId) return;
-    if (!window.confirm(`Reset ${user.name}'s password? A temporary password will be generated and must be shared with them securely.`)) return;
-    setResettingUserId(user.id);
+    setTemporaryPassword('');
+    setTemporaryPasswordConfirmation('');
+    setResetTarget({ id: user.id, name: user.name, email: user.email });
+  };
+  const resetUserPassword = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!resetTarget || role !== 'administrator' || !supabase) return;
+    if (temporaryPassword !== temporaryPasswordConfirmation) {
+      notify('The temporary passwords do not match.');
+      return;
+    }
+    setResettingUserId(resetTarget.id);
     try {
       const { data, error } = await supabase.functions.invoke('account-management', {
-        body: { action: 'reset_user_password', user_id: user.id },
+        body: { action: 'reset_user_password', user_id: resetTarget.id, temporary_password: temporaryPassword },
       });
       const invocationError = error ? await getFunctionErrorMessage(error) : null;
-      if (invocationError || data?.error || !data?.success || typeof data?.temporary_password !== 'string') {
-        notify(`Unable to reset password: ${invocationError || data?.error || 'The server did not return a temporary password.'}`);
+      if (invocationError || data?.error || !data?.success) {
+        notify(`Unable to reset password: ${invocationError || data?.error || 'The server did not confirm the password reset.'}`);
         return;
       }
-      setTemporaryPassword({
-        name: user.name,
-        email: user.email,
-        password: data.temporary_password,
-        warning: typeof data.warning === 'string' ? data.warning : null,
-      });
+      notify(`Temporary password set for ${resetTarget.name}. Share it securely and ask them to sign in and finish registration.${typeof data.warning === 'string' ? ` ${data.warning}` : ''}`);
+      setResetTarget(null);
+      setTemporaryPassword('');
+      setTemporaryPasswordConfirmation('');
     } catch (error) {
       notify(`Unable to reset password: ${error instanceof Error ? error.message : 'Please try again.'}`);
     } finally {
       setResettingUserId('');
-    }
-  };
-  const copyTemporaryPassword = async () => {
-    if (!temporaryPassword) return;
-    try {
-      await navigator.clipboard.writeText(temporaryPassword.password);
-      notify('Temporary password copied. Share it with the user securely.');
-    } catch (error) {
-      notify(`Unable to copy the temporary password: ${error instanceof Error ? error.message : 'Clipboard access was denied.'}`);
     }
   };
   const visibleUsers = users.filter((user) => [user.name, user.email, user.role].some((value) => value.toLowerCase().includes(query.toLowerCase())));
@@ -1290,7 +1292,7 @@ function UsersPage({ role, notify, currentUserId }: { role: string; notify: (mes
                 <td><select className="role-select" value={user.role} disabled={role !== 'administrator' || user.id === currentUserId} onChange={(event) => { void changeRole(user.id, event.target.value); }} aria-label={`Role for ${user.name}`}>{roleOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></td>
                 <td><span className={`status-badge ${user.isActive ? 'green' : 'gray'}`}><i />{user.isActive ? 'Enabled' : 'Disabled'}</span></td>
                 {role === 'administrator' && <td><div className="user-actions">
-                  <button className="button button-outline compact" disabled={user.id === currentUserId || !supabase || user.id.startsWith('demo-') || resettingUserId === user.id} onClick={() => { void resetUserPassword(user); }}>{resettingUserId === user.id ? 'Resetting…' : 'Reset password'}</button>
+                  <button className="button button-outline compact" disabled={user.id === currentUserId || !supabase || user.id.startsWith('demo-') || Boolean(resettingUserId)} onClick={() => openPasswordReset(user)}>Reset password</button>
                   <button className={`button button-outline compact ${user.isActive ? 'user-disable-button' : ''}`} disabled={user.id === currentUserId || !supabase || user.id.startsWith('demo-')} onClick={() => { void setUserActive(user); }}>{user.isActive ? 'Disable' : 'Enable'}</button>
                 </div></td>}
               </tr>
@@ -1320,14 +1322,16 @@ function UsersPage({ role, notify, currentUserId }: { role: string; notify: (mes
         </form>
       </div>
     </div>}
-    {temporaryPassword && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setTemporaryPassword(null); }}>
+    {resetTarget && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !resettingUserId) { setResetTarget(null); setTemporaryPassword(''); setTemporaryPasswordConfirmation(''); } }}>
       <div className="report-modal account-modal reset-password-modal" role="dialog" aria-modal="true" aria-labelledby="temporary-password-title">
-        <button type="button" className="modal-close icon-btn" onClick={() => setTemporaryPassword(null)} aria-label="Close"><X size={19} /></button>
-        <div className="modal-header"><div className="report-icon"><LockKeyhole size={19} /></div><div><div className="eyebrow">PASSWORD RESET</div><h2 id="temporary-password-title">Temporary password created</h2><p>For {temporaryPassword.name} ({temporaryPassword.email})</p></div></div>
-        {temporaryPassword.warning && <div className="error-banner"><AlertTriangle size={15} />{temporaryPassword.warning}</div>}
-        <label className="form-field">Temporary password<input className="temporary-password-value" readOnly value={temporaryPassword.password} onFocus={(event) => event.currentTarget.select()} /></label>
-        <p className="reset-password-instructions">Share this password securely. The user must sign out, sign in with it, then finish registration by choosing a new password. Existing sessions are not signed out automatically.</p>
-        <div className="modal-actions"><span><ShieldCheck size={13} />This password is shown once.</span><div className="user-actions"><button type="button" className="button button-outline" onClick={() => { void copyTemporaryPassword(); }}><Copy size={14} />Copy password</button><button type="button" className="button button-primary" onClick={() => setTemporaryPassword(null)}>Done</button></div></div>
+        <button type="button" className="modal-close icon-btn" onClick={() => { setResetTarget(null); setTemporaryPassword(''); setTemporaryPasswordConfirmation(''); }} aria-label="Close" disabled={Boolean(resettingUserId)}><X size={19} /></button>
+        <div className="modal-header"><div className="report-icon"><LockKeyhole size={19} /></div><div><div className="eyebrow">ADMINISTRATOR PASSWORD RESET</div><h2 id="temporary-password-title">Set a temporary password</h2><p>For {resetTarget.name} ({resetTarget.email})</p></div></div>
+        <form onSubmit={resetUserPassword}>
+          <label className="form-field">Temporary password<input type="password" autoComplete="new-password" value={temporaryPassword} onChange={(event) => setTemporaryPassword(event.target.value)} required minLength={10} maxLength={128} /></label>
+          <label className="form-field reset-password-confirm">Confirm temporary password<input type="password" autoComplete="new-password" value={temporaryPasswordConfirmation} onChange={(event) => setTemporaryPasswordConfirmation(event.target.value)} required minLength={10} maxLength={128} /></label>
+          <p className="reset-password-instructions">Share the password securely. The user must sign out, sign in with it, and choose a new password. Existing sessions are not signed out automatically.</p>
+          <div className="modal-actions"><span><ShieldCheck size={13} />Use at least 10 characters.</span><div className="user-actions"><button type="button" className="button button-outline" disabled={Boolean(resettingUserId)} onClick={() => { setResetTarget(null); setTemporaryPassword(''); setTemporaryPasswordConfirmation(''); }}>Cancel</button><button type="submit" className="button button-primary" disabled={Boolean(resettingUserId)}>{resettingUserId ? <><RefreshCw size={14} className="spin" /> Setting…</> : 'Set password'}</button></div></div>
+        </form>
       </div>
     </div>}
   </div>;
@@ -1336,7 +1340,7 @@ function UsersPage({ role, notify, currentUserId }: { role: string; notify: (mes
 function SettingsPage({ notify }: { notify: (message: string) => void }) {
   const [settings, setSettings] = useState({
     organizationName: 'Electricity Company of Ghana',
-    supportEmail: 'support@gridguard.example',
+    supportEmail: 'louispongogp@gmail.com',
     region: 'Eastern Region',
     safetyWarning: true,
     criticalEscalation: true,

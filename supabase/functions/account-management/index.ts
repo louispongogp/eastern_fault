@@ -181,10 +181,14 @@ Deno.serve(async (request: Request) => {
     const { data: targetAuth, error: targetAuthError } = await adminClient.auth.admin.getUserById(userId);
     if (targetAuthError || !targetAuth.user) return respond({ error: "Unable to verify the user's authentication account." }, 500);
 
-    const temporaryPassword = Array.from(
-      crypto.getRandomValues(new Uint8Array(24)),
-      (byte) => byte.toString(16).padStart(2, "0"),
-    ).join("");
+    const temporaryPassword = typeof body.temporary_password === "string"
+      && body.temporary_password.length >= 10
+      && body.temporary_password.length <= 128
+      ? body.temporary_password
+      : null;
+    if (!temporaryPassword) {
+      return respond({ error: "A temporary password of at least 10 characters is required." }, 400);
+    }
 
     const { data: updatedProfile, error: profileUpdateError } = await adminClient
       .from("profiles")
